@@ -28,17 +28,16 @@ class StageRunner {
 
   final Future<void> Function(Duration)? _sleep;
 
-  /// Creates a stage runner. [sleep] replaces Future.delayed (tests).
+  /// Creates a stage runner. [_sleep] replaces Future.delayed (tests).
   StageRunner({
     required this.resolver,
     required Map<String, StructuredProvider> providers,
     CallLogSink? sink,
     this.attempts = 3,
     this.backoffs = StructuredCallRetry.defaultBackoffs,
-    Future<void> Function(Duration)? sleep,
+    this._sleep,
   }) : providers = Map.unmodifiable(providers),
-       sink = sink ?? const NoOpCallLogSink(),
-       _sleep = sleep;
+       sink = sink ?? const NoOpCallLogSink();
 
   /// Runs [part] for [stage] and returns the result; the returned
   /// usage.durationMs is the total wall time including backoffs.
