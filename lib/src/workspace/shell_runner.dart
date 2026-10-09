@@ -75,11 +75,15 @@ class ShellRunner {
   /// Grace between SIGTERM and SIGKILL.
   final Duration killGrace;
 
-  /// Best-effort wait for remaining output after the process ended.
+  /// Upper bound for collecting remaining output after the process ended
+  /// (only reached when a surviving grandchild holds the pipes open).
   final Duration drainTimeout;
 
   /// Creates a runner.
-  const ShellRunner({this.killGrace = const Duration(seconds: 5), this.drainTimeout = const Duration(seconds: 3)});
+  const ShellRunner({
+    this.killGrace = const Duration(seconds: 5),
+    this.drainTimeout = const Duration(seconds: 3),
+  });
 
   /// Runs [command] through `/bin/sh -c` in [workingDirectory].
   Future<ShellResult> run(
@@ -183,9 +187,23 @@ class ShellRunner {
       }
     }
 
+    // The done signals are captured AT LISTEN TIME. Calling asFuture() on the
+    // subscription after the process exited races the done event: when the
+    // stream already finished, the late handler never fires and every call
+    // waited the full drainTimeout.
+    final outDone = Completer<void>();
+    final errDone = Completer<void>();
+    void markDone(Completer<void> c) {
+      if (!c.isCompleted) c.complete();
+    }
+
     const decoder = Utf8Decoder(allowMalformed: true);
-    final outSub = process.stdout.transform(decoder).listen(take, onError: (_) {});
-    final errSub = process.stderr.transform(decoder).listen(take, onError: (_) {});
+    final outSub = process.stdout
+        .transform(decoder)
+        .listen(take, onError: (_) {}, onDone: () => markDone(outDone));
+    final errSub = process.stderr
+        .transform(decoder)
+        .listen(take, onError: (_) {}, onDone: () => markDone(errDone));
 
     final stop = Completer<_Stop>();
     void finish(_Stop s) {
@@ -215,8 +233,8 @@ class ShellRunner {
 
     try {
       await Future.wait<void>([
-        outSub.asFuture<void>(),
-        errSub.asFuture<void>(),
+        outDone.future,
+        errDone.future,
       ]).timeout(drainTimeout, onTimeout: () => const <void>[]);
     } catch (_) {
       // Output collection is best-effort; the exit code is what counts.
@@ -295,12 +313,7 @@ Future<List<int>> _childrenOf(int pid) async {
   try {
     final result = await Process.run('/bin/sh', ['-c', 'pgrep -P $pid']);
     if (result.exitCode != 0) return const <int>[];
-    return result.stdout
-        .toString()
-        .split('\n')
-        .map((l) => int.tryParse(l.trim()))
-        .whereType<int>()
-        .toList();
+    return result.stdout.toString().split('\n').map((l) => int.tryParse(l.trim())).whereType<int>().toList();
   } catch (_) {
     return const <int>[];
   }

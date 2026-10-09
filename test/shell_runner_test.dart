@@ -24,8 +24,35 @@ void main() {
   final cwd = Directory.systemTemp.path;
   const runner = ShellRunner();
 
+  test('a fast command returns without waiting for the drain timeout', () async {
+    final sw = Stopwatch()..start();
+    final r = await runner.run('echo fast', workingDirectory: cwd, environment: _path);
+    sw.stop();
+    expect(r.output.trim(), 'fast');
+    expect(
+      sw.elapsed,
+      lessThan(const Duration(seconds: 2)),
+      reason: 'output drain must not stall after exit',
+    );
+
+    final sw2 = Stopwatch()..start();
+    final p = await runner.runProcess(
+      '/bin/echo',
+      const ['direct'],
+      workingDirectory: cwd,
+      environment: _path,
+    );
+    sw2.stop();
+    expect(p.output.trim(), 'direct');
+    expect(sw2.elapsed, lessThan(const Duration(seconds: 2)));
+  });
+
   test('exit code and interleaved output', () async {
-    final r = await runner.run('echo hello; echo oops 1>&2; exit 3', workingDirectory: cwd, environment: _path);
+    final r = await runner.run(
+      'echo hello; echo oops 1>&2; exit 3',
+      workingDirectory: cwd,
+      environment: _path,
+    );
     expect(r.exitCode, 3);
     expect(r.isSuccess, isFalse);
     expect(r.output, contains('hello'));
@@ -71,7 +98,11 @@ void main() {
       expect(all.any((l) => l.startsWith('PATH=')), isTrue);
     }
 
-    final shell = await runner.run('echo "v=\$FOO"', workingDirectory: cwd, environment: const {'FOO': 'bar', ..._path});
+    final shell = await runner.run(
+      'echo "v=\$FOO"',
+      workingDirectory: cwd,
+      environment: const {'FOO': 'bar', ..._path},
+    );
     expect(shell.output.trim(), 'v=bar');
   });
 
@@ -94,7 +125,12 @@ void main() {
     final signal = CancelSignal();
     Timer(const Duration(milliseconds: 300), signal.cancel);
     final sw = Stopwatch()..start();
-    final r = await runner.run('sleep 30 & sleep 30; wait', workingDirectory: cwd, environment: _path, cancel: signal);
+    final r = await runner.run(
+      'sleep 30 & sleep 30; wait',
+      workingDirectory: cwd,
+      environment: _path,
+      cancel: signal,
+    );
     sw.stop();
     expect(signal.isCancelled, isTrue);
     expect(r.cancelled, isTrue);
