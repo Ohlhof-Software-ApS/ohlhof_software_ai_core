@@ -8,4 +8,5 @@ pubspec.lock
 
 # FVM Version Cache
 .fvm/
-**/.DS_Store.fvm/
+**/.DS_Store
+.fvm/
