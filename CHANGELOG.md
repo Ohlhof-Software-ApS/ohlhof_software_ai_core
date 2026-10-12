@@ -1,3 +1,11 @@
+## 0.1.2
+
+- update price table
+
+## 0.1.1
+
+- Shellrunner drain fix
+
 ## 0.1.0
 
 - First tagged release of the shared AI core.
