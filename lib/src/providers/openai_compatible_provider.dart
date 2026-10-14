@@ -12,9 +12,10 @@ import 'structured_provider.dart';
 
 /// OpenAI-compatible `/chat/completions` executor (Lyceum, Kimi, DeepSeek,
 /// ...), ported 1:1 from the Shaper's LyceumDataSource: system + user parts,
-/// json_schema response_format, optional SSE streaming, tolerant JSON
-/// extraction (code fences, leading text). The request's extraBody is merged
-/// into the payload last, never overriding [reservedExtraBodyKeys].
+/// json_schema response_format, optional SSE streaming guarded by a
+/// [StreamWatchdog], tolerant JSON extraction (code fences, leading text).
+/// The request's extraBody is merged into the payload last, never overriding
+/// [reservedExtraBodyKeys].
 class OpenAiCompatibleProvider implements StructuredProvider {
   /// Default request timeout.
   static const Duration defaultTimeout = Duration(minutes: 60);
@@ -49,9 +50,12 @@ class OpenAiCompatibleProvider implements StructuredProvider {
   /// Whether the call streams via SSE.
   final bool streaming;
 
+  /// Repetition watchdog of the streaming path; null runs the default `StreamWatchdog()`, `StreamWatchdog.disabled()` switches it off.
+  final StreamWatchdog? watchdog;
+
   final http.Client _http;
 
-  /// Creates an OpenAI-compatible provider.
+  /// Creates an OpenAI-compatible provider; [watchdog] tunes or disables the stream loop guard.
   OpenAiCompatibleProvider({
     required this.providerId,
     required this.apiKey,
@@ -59,6 +63,7 @@ class OpenAiCompatibleProvider implements StructuredProvider {
     http.Client? httpClient,
     Duration? timeout,
     this.streaming = true,
+    this.watchdog,
   }) : _http = httpClient ?? http.Client(),
        baseUrl = _normalizeBaseUrl(baseUrl),
        timeout = timeout ?? defaultTimeout;
@@ -95,6 +100,7 @@ class OpenAiCompatibleProvider implements StructuredProvider {
         detailsPrefix: prefix,
         onHttpError: (status, body) =>
             throwOnHttpError(status, body, providerLabel: providerId, detailsPrefix: prefix),
+        watchdog: watchdog ?? const StreamWatchdog(),
       );
       raw = jsonEncode(resp);
     } else {

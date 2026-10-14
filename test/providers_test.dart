@@ -47,6 +47,57 @@ Map<String, dynamic> _bodyOf(http.Request request) => jsonDecode(request.body) a
 
 String _sse(Map<String, dynamic> chunk) => 'data: ${jsonEncode(chunk)}\n\n';
 
+/// An SSE stream whose content is `{"summary":"` + [unit] x [repeats] + `"}`, one delta chunk per unit.
+String _loopSse({String unit = 'loop ', int repeats = 2000}) {
+  final sb = StringBuffer()
+    ..write(_sse({
+      'id': 'd1',
+      'choices': [
+        {
+          'index': 0,
+          'delta': {'content': '{"summary":"'},
+        },
+      ],
+    }));
+  for (var i = 0; i < repeats; i++) {
+    sb.write(_sse({
+      'id': 'd1',
+      'choices': [
+        {
+          'index': 0,
+          'delta': {'content': unit},
+        },
+      ],
+    }));
+  }
+  sb
+    ..write(_sse({
+      'id': 'd1',
+      'choices': [
+        {
+          'index': 0,
+          'delta': {'content': '"}'},
+          'finish_reason': 'stop',
+        },
+      ],
+    }))
+    ..write(_sse({
+      'id': 'd1',
+      'choices': <Object>[],
+      'usage': {'prompt_tokens': 20, 'completion_tokens': 4000},
+    }))
+    ..write('data: [DONE]\n\n');
+  return sb.toString();
+}
+
+MockClient _sseClient(String body) => MockClient(
+  (_) async => http.Response(body, 200, headers: {'content-type': 'text/event-stream'}),
+);
+
+TypeMatcher<ResponseParseException> _degenerate() => isA<ResponseParseException>()
+    .having((e) => e.retryable, 'retryable', isTrue)
+    .having((e) => e.detailsCode, 'detailsCode', 'OUTPUT_DEGENERATE');
+
 TypeMatcher<ResponseParseException> _truncated(String finishReason, {int? outputTokens, bool usage = true}) {
   var m = isA<ResponseParseException>()
       .having((e) => e.retryable, 'retryable', isFalse)
@@ -765,6 +816,65 @@ void main() {
       );
       await expectLater(provider.execute(_request()), throwsA(isA<RateLimitException>()));
     });
+
+    test('streaming repetition loop -> default watchdog aborts with retryable OUTPUT_DEGENERATE', () async {
+      final provider = OpenAiCompatibleProvider(
+        providerId: 'lyceum',
+        apiKey: 'k',
+        baseUrl: 'https://example.test/v1',
+        httpClient: _sseClient(_loopSse()),
+      );
+      expect(provider.watchdog, isNull);
+      await expectLater(provider.execute(_request()), throwsA(_degenerate()));
+    });
+
+    test('streaming repetition loop with StreamWatchdog.disabled() completes', () async {
+      final provider = OpenAiCompatibleProvider(
+        providerId: 'lyceum',
+        apiKey: 'k',
+        baseUrl: 'https://example.test/v1',
+        httpClient: _sseClient(_loopSse()),
+        watchdog: const StreamWatchdog.disabled(),
+      );
+      final result = await provider.execute(_request());
+      expect(result.json['summary'], startsWith('loop loop '));
+      expect((result.json['summary'] as String).length, 5 * 2000);
+      expect(result.usage.outputTokens, 4000);
+    });
+
+    test('custom thresholds: minRepeats above what the window can hold does not abort', () async {
+      final provider = OpenAiCompatibleProvider(
+        providerId: 'lyceum',
+        apiKey: 'k',
+        baseUrl: 'https://example.test/v1',
+        httpClient: _sseClient(_loopSse()),
+        watchdog: const StreamWatchdog(minRepeats: 1000),
+      );
+      final result = await provider.execute(_request());
+      expect(result.json['summary'], startsWith('loop loop '));
+    });
+
+    test('custom thresholds: a tighter watchdog aborts a short loop the default lets through', () async {
+      final body = _loopSse(repeats: 60);
+
+      final lenient = OpenAiCompatibleProvider(
+        providerId: 'lyceum',
+        apiKey: 'k',
+        baseUrl: 'https://example.test/v1',
+        httpClient: _sseClient(body),
+      );
+      final ok = await lenient.execute(_request());
+      expect(ok.json['summary'], startsWith('loop '));
+
+      final strict = OpenAiCompatibleProvider(
+        providerId: 'lyceum',
+        apiKey: 'k',
+        baseUrl: 'https://example.test/v1',
+        httpClient: _sseClient(body),
+        watchdog: const StreamWatchdog(checkEveryChars: 100, windowChars: 200, minRepeats: 20),
+      );
+      await expectLater(strict.execute(_request()), throwsA(_degenerate()));
+    });
   });
 
   group('createProvider', () {
@@ -782,11 +892,44 @@ void main() {
       expect(compat, isA<OpenAiCompatibleProvider>());
       expect(compat.id, 'lyceum');
       expect((compat as OpenAiCompatibleProvider).streaming, isFalse);
+      expect(compat.watchdog, isNull);
     });
 
     test('unknown kind and missing compat baseUrl throw ArgumentError', () {
       expect(() => createProvider(id: 'x', kind: 'mistral', apiKey: 'k'), throwsArgumentError);
       expect(() => createProvider(id: 'x', kind: 'openai_compatible', apiKey: 'k'), throwsArgumentError);
+    });
+
+    test('default compat provider aborts a repetition loop with OUTPUT_DEGENERATE', () async {
+      final provider = createProvider(
+        id: 'lyceum',
+        kind: 'openai_compatible',
+        apiKey: 'k',
+        baseUrl: 'https://example.test/v1',
+        httpClient: _sseClient(_loopSse()),
+      );
+      await expectLater(provider.execute(_request()), throwsA(_degenerate()));
+    });
+
+    test('forwards the watchdog to the compat provider (disabled loop completes)', () async {
+      final provider = createProvider(
+        id: 'lyceum',
+        kind: 'openai_compatible',
+        apiKey: 'k',
+        baseUrl: 'https://example.test/v1',
+        httpClient: _sseClient(_loopSse()),
+        watchdog: const StreamWatchdog.disabled(),
+      );
+      expect((provider as OpenAiCompatibleProvider).watchdog?.enabled, isFalse);
+      final result = await provider.execute(_request());
+      expect(result.json['summary'], startsWith('loop loop '));
+    });
+
+    test('other kinds accept and ignore the watchdog', () {
+      const wd = StreamWatchdog.disabled();
+      expect(createProvider(id: 'x', kind: 'anthropic', apiKey: 'k', watchdog: wd), isA<ClaudeProvider>());
+      expect(createProvider(id: 'x', kind: 'gemini', apiKey: 'k', watchdog: wd), isA<GeminiProvider>());
+      expect(createProvider(id: 'x', kind: 'openai', apiKey: 'k', watchdog: wd), isA<OpenAiResponsesProvider>());
     });
   });
 }

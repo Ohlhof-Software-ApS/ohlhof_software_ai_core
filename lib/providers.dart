@@ -1,6 +1,6 @@
-/// Dumb single-attempt structured-output providers (Claude, Gemini, OpenAI
-/// Responses, OpenAI-compatible), the shared HTTP error mapping and the
-/// provider factory.
+/// Provider executors of the AI core: Claude, Gemini, OpenAI Responses,
+/// OpenAI-compatible (with SSE streaming and its repetition watchdog), the
+/// shared HTTP error mapping and the provider factory.
 library;
 
 export 'src/providers/chat_completions_stream.dart';

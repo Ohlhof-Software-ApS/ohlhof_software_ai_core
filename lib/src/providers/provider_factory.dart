@@ -1,5 +1,6 @@
 import 'package:http/http.dart' as http;
 
+import 'chat_completions_stream.dart';
 import 'claude_provider.dart';
 import 'gemini_provider.dart';
 import 'openai_compatible_provider.dart';
@@ -14,6 +15,9 @@ const List<String> kProviderKinds = ['anthropic', 'gemini', 'openai', 'openai_co
 ///
 /// [id] names the provider for openai_compatible (the others keep their fixed
 /// ids claude/gemini/openai). openai_compatible requires [baseUrl].
+/// [watchdog] configures the stream repetition watchdog of the
+/// openai_compatible provider only (null = the default `StreamWatchdog()`,
+/// `StreamWatchdog.disabled()` switches it off); every other kind ignores it.
 /// Unknown kinds throw ArgumentError.
 StructuredProvider createProvider({
   required String id,
@@ -23,6 +27,7 @@ StructuredProvider createProvider({
   bool streaming = true,
   http.Client? httpClient,
   Duration? timeout,
+  StreamWatchdog? watchdog,
 }) {
   switch (kind.trim().toLowerCase()) {
     case 'anthropic':
@@ -43,6 +48,7 @@ StructuredProvider createProvider({
         httpClient: httpClient,
         timeout: timeout,
         streaming: streaming,
+        watchdog: watchdog,
       );
     default:
       throw ArgumentError.value(kind, 'kind', 'unknown provider kind (expected one of ${kProviderKinds.join(', ')})');
