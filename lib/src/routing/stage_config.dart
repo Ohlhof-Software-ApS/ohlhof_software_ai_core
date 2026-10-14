@@ -11,14 +11,33 @@ class StageConfig {
   /// Output token budget; 0 = provider default.
   final int maxTokens;
 
-  /// Creates a stage config.
-  const StageConfig({required this.providerId, required this.model, this.maxTokens = 0});
+  /// Extra provider request parameters (e.g. `reasoning_effort`, `temperature`,
+  /// penalties) merged into the payload by providers that support it; null = none.
+  ///
+  /// Reserved payload keys are never overridden; see StructuredRequest.extraBody.
+  final Map<String, Object?>? extraBody;
 
-  /// JSON representation (for logs and call records).
-  Map<String, dynamic> toJson() => {'providerId': providerId, 'model': model, 'maxTokens': maxTokens};
+  /// Creates a stage config.
+  const StageConfig({required this.providerId, required this.model, this.maxTokens = 0, this.extraBody});
+
+  /// JSON representation (for logs and call records); `extraBody` only appears when set and non-empty.
+  Map<String, dynamic> toJson() {
+    final extra = extraBody;
+    return {
+      'providerId': providerId,
+      'model': model,
+      'maxTokens': maxTokens,
+      if (extra != null && extra.isNotEmpty) 'extraBody': Map<String, Object?>.from(extra),
+    };
+  }
 
   @override
-  String toString() => 'StageConfig($providerId/$model, maxTokens=$maxTokens)';
+  String toString() {
+    final extra = extraBody;
+    final base = 'StageConfig($providerId/$model, maxTokens=$maxTokens';
+    if (extra == null || extra.isEmpty) return '$base)';
+    return '$base, extraBody=${extra.keys.join(',')})';
+  }
 }
 
 /// Resolves the [StageConfig] of a stage name (DB row, YAML file, constant).

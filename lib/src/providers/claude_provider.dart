@@ -50,11 +50,12 @@ class ClaudeProvider implements StructuredProvider {
   @override
   Future<StructuredResult> execute(StructuredRequest r) async {
     final stopwatch = Stopwatch()..start();
+    final payload = buildPayload(r);
     final res = await postWithTimeout(
       client: _http,
       uri: Uri.parse('$baseUrl/messages'),
       headers: {'x-api-key': apiKey, 'anthropic-version': '2023-06-01', 'content-type': 'application/json'},
-      body: jsonEncode(buildPayload(r)),
+      body: jsonEncode(payload),
       timeout: timeout,
       providerLabel: _label,
       detailsPrefix: _prefix,
@@ -69,6 +70,19 @@ class ClaudeProvider implements StructuredProvider {
 
     final json = extractFirstJson(decoded);
     if (json == null) {
+      final stopReason = extractStopReason(decoded);
+      if (stopReason == 'max_tokens') {
+        throw ResponseParseException(
+          'Claude output hit max_tokens (${payload['max_tokens']}) — JSON empty or truncated. '
+          'Shrink the request or raise the cap.',
+          statusCode: res.statusCode,
+          rawResponse: res.body,
+          retryable: false,
+          detailsCode: 'OUTPUT_TRUNCATED',
+          finishReason: stopReason,
+          usage: _usageOrNull(decoded, r.model, stopwatch.elapsedMilliseconds),
+        );
+      }
       throw ResponseParseException(
         'Structured JSON not found in Claude response content.',
         statusCode: res.statusCode,
@@ -160,5 +174,25 @@ class ClaudeProvider implements StructuredProvider {
       }
     }
     return null;
+  }
+
+  /// The top-level `stop_reason` of a Messages response, or null.
+  static String? extractStopReason(Map<String, dynamic> response) {
+    final reason = response['stop_reason'];
+    if (reason == null) return null;
+    final text = reason.toString();
+    return text.isEmpty ? null : text;
+  }
+
+  CallUsage? _usageOrNull(Map<String, dynamic> decoded, String model, int durationMs) {
+    final usage = decoded['usage'];
+    if (usage is! Map) return null;
+    return CallUsage(
+      provider: id,
+      model: model,
+      inputTokens: jsonInt(usage['input_tokens']),
+      outputTokens: jsonInt(usage['output_tokens']),
+      durationMs: durationMs,
+    );
   }
 }

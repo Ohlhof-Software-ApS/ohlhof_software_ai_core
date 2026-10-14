@@ -63,6 +63,14 @@ class StructuredRequest {
   /// Optional reasoning effort hint for providers that support it.
   final String? reasoningEffort;
 
+  /// Extra provider request parameters merged into the payload last; null = payload unchanged.
+  ///
+  /// Only the OpenAI-compatible provider merges it (reserved keys such as
+  /// model, messages, stream, tools, tool_choice, response_format and
+  /// max_tokens are skipped). Claude, Gemini and the OpenAI Responses provider
+  /// ignore it in this version.
+  final Map<String, Object?>? extraBody;
+
   /// Creates a structured request.
   const StructuredRequest({
     required this.part,
@@ -73,6 +81,7 @@ class StructuredRequest {
     this.files = const [],
     this.contextSections = const [],
     this.reasoningEffort,
+    this.extraBody,
   });
 }
 
