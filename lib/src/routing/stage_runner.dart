@@ -42,6 +42,7 @@ class StageRunner {
   /// Runs [part] for [stage] and returns the result; the returned
   /// usage.durationMs is the total wall time including backoffs.
   ///
+  /// The resolved config's extraBody travels into the request unchanged.
   /// An unknown provider id is a StateError naming stage and provider. On
   /// failure the sink sees onFailed and the error is rethrown.
   Future<StructuredResult> execute({
@@ -82,6 +83,7 @@ class StageRunner {
         files: files,
         contextSections: contextSections,
         reasoningEffort: reasoningEffort,
+        extraBody: resolved.extraBody,
       );
 
       final result = await StructuredCallRetry.run<StructuredResult>(

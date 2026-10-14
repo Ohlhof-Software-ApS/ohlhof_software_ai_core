@@ -13,13 +13,26 @@ import 'structured_provider.dart';
 /// OpenAI-compatible `/chat/completions` executor (Lyceum, Kimi, DeepSeek,
 /// ...), ported 1:1 from the Shaper's LyceumDataSource: system + user parts,
 /// json_schema response_format, optional SSE streaming, tolerant JSON
-/// extraction (code fences, leading text).
+/// extraction (code fences, leading text). The request's extraBody is merged
+/// into the payload last, never overriding [reservedExtraBodyKeys].
 class OpenAiCompatibleProvider implements StructuredProvider {
   /// Default request timeout.
   static const Duration defaultTimeout = Duration(minutes: 60);
 
   /// max_tokens when the request does not set one.
   static const int defaultMaxTokens = 65536;
+
+  /// Payload keys an extraBody entry can never set or override.
+  static const Set<String> reservedExtraBodyKeys = {
+    'model',
+    'messages',
+    'stream',
+    'stream_options',
+    'tools',
+    'tool_choice',
+    'response_format',
+    'max_tokens',
+  };
 
   /// The configured provider id (e.g. `lyceum`).
   final String providerId;
@@ -161,7 +174,7 @@ class OpenAiCompatibleProvider implements StructuredProvider {
     );
   }
 
-  /// The chat-completions request body for [r] (non-streaming shape).
+  /// The chat-completions request body for [r] (non-streaming shape), with the request's extraBody merged last.
   Map<String, dynamic> buildPayload(StructuredRequest r) {
     final parts = <Map<String, dynamic>>[];
 
@@ -193,7 +206,7 @@ class OpenAiCompatibleProvider implements StructuredProvider {
       parts.add({'type': 'text', 'text': '(Empty prompt)'});
     }
 
-    return {
+    final payload = <String, dynamic>{
       'model': r.model,
       'messages': [
         {'role': 'system', 'content': r.part.systemInstructions},
@@ -211,6 +224,16 @@ class OpenAiCompatibleProvider implements StructuredProvider {
         },
       },
     };
+
+    final extra = r.extraBody;
+    if (extra != null) {
+      for (final entry in extra.entries) {
+        // Reserved keys are skipped silently; the core has no call-log debug channel.
+        if (reservedExtraBodyKeys.contains(entry.key)) continue;
+        payload[entry.key] = entry.value;
+      }
+    }
+    return payload;
   }
 
   /// `choices[0].message.content` as text (string or text-part list), or null.
