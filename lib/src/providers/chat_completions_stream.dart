@@ -6,6 +6,136 @@ import 'package:http/http.dart' as http;
 
 import '../failures/ai_exceptions.dart';
 
+/// The machine-readable code of a stream aborted by the [StreamWatchdog].
+const String kOutputDegenerateCode = 'OUTPUT_DEGENERATE';
+
+/// A repetition loop found by [StreamWatchdog.detect].
+class StreamRepetition {
+  /// The repeated unit (the last [unitLength] chars of the checked window).
+  final String unit;
+
+  /// Length of the repeated unit in chars.
+  final int unitLength;
+
+  /// Number of complete consecutive repetitions in the checked window.
+  final int repeats;
+
+  /// Length of the checked window in chars.
+  final int windowLength;
+
+  /// Creates a repetition record.
+  const StreamRepetition({
+    required this.unit,
+    required this.unitLength,
+    required this.repeats,
+    required this.windowLength,
+  });
+}
+
+/// Configuration of the degenerate-repetition watchdog of a streamed call.
+///
+/// Content and reasoning deltas are tracked separately. Every
+/// [checkEveryChars] new chars of a channel, its last [windowChars] chars are
+/// checked: when the whole window consists of one unit of length
+/// 1..[maxUnitLength] repeated at least [minRepeats] times consecutively, the
+/// stream is cancelled with a retryable `OUTPUT_DEGENERATE`
+/// ResponseParseException. [enabled] false disables the watchdog entirely.
+/// Units longer than `windowChars / minRepeats` can never trigger.
+class StreamWatchdog {
+  /// Whether the watchdog runs at all.
+  final bool enabled;
+
+  /// New chars of a channel between two checks.
+  final int checkEveryChars;
+
+  /// Number of trailing chars of a channel that are checked.
+  final int windowChars;
+
+  /// Longest unit length that counts as a repetition loop.
+  final int maxUnitLength;
+
+  /// Minimum number of consecutive repetitions that counts as a loop.
+  final int minRepeats;
+
+  /// Creates a watchdog configuration (defaults: check every 2000 chars, window 4000, unit 1-256, 20 repeats).
+  const StreamWatchdog({
+    this.enabled = true,
+    this.checkEveryChars = 2000,
+    this.windowChars = 4000,
+    this.maxUnitLength = 256,
+    this.minRepeats = 20,
+  }) : assert(checkEveryChars > 0),
+       assert(windowChars > 0),
+       assert(maxUnitLength > 0),
+       assert(minRepeats > 1);
+
+  /// A watchdog that never triggers.
+  const StreamWatchdog.disabled() : this(enabled: false);
+
+  /// The repetition [window] consists of, or null when it is not one short unit repeated often enough.
+  StreamRepetition? detect(String window) {
+    final n = window.length;
+    if (n < 2 || n < minRepeats) return null;
+
+    // Smallest period via the KMP failure function: period = n - border.
+    final pi = List<int>.filled(n, 0);
+    for (var i = 1; i < n; i++) {
+      var k = pi[i - 1];
+      final c = window.codeUnitAt(i);
+      while (k > 0 && c != window.codeUnitAt(k)) {
+        k = pi[k - 1];
+      }
+      if (c == window.codeUnitAt(k)) k++;
+      pi[i] = k;
+    }
+    final period = n - pi[n - 1];
+    if (period < 1 || period > maxUnitLength) return null;
+    final repeats = n ~/ period;
+    if (repeats < minRepeats) return null;
+    return StreamRepetition(
+      unit: window.substring(n - period),
+      unitLength: period,
+      repeats: repeats,
+      windowLength: n,
+    );
+  }
+}
+
+/// Rolling tail of one delta channel (content or reasoning) under watch.
+class _WatchedChannel {
+  _WatchedChannel(this.watchdog, this.name);
+
+  final StreamWatchdog watchdog;
+  final String name;
+  String _tail = '';
+  int _sinceCheck = 0;
+  int _total = 0;
+
+  void add(String text, String providerLabel) {
+    _total += text.length;
+    _sinceCheck += text.length;
+    _tail += text;
+    if (_tail.length > watchdog.windowChars) {
+      _tail = _tail.substring(_tail.length - watchdog.windowChars);
+    }
+    if (_sinceCheck < watchdog.checkEveryChars) return;
+    _sinceCheck = 0;
+
+    final rep = watchdog.detect(_tail);
+    if (rep == null) return;
+    final rawStart = _tail.length > 300 ? _tail.length - 300 : 0;
+    throw ResponseParseException(
+      '$providerLabel $name output degenerated into a repetition loop: a ${rep.unitLength}-char unit '
+      'repeated ${rep.repeats} times in the last ${rep.windowLength} chars (after $_total chars) — '
+      'stream aborted early.',
+      rawResponse: _tail.substring(rawStart),
+      retryable: true,
+      phase: 'response_parse',
+      detailsCode: kOutputDegenerateCode,
+    );
+  }
+}
+
 /// Streams an OpenAI-compatible `/chat/completions` call (SSE) and returns the
 /// response in the NON-streaming shape (`choices[0].message.content`, `usage`,
 /// `model`, `finish_reason`), so callers parse it exactly like before.
@@ -16,10 +146,12 @@ import '../failures/ai_exceptions.dart';
 /// - no chunk for idleTimeout / total > totalTimeout -> NetworkException 408
 /// - stream ended without `[DONE]` and without finish_reason -> NetworkException
 ///   (typically the server-side generation cap cutting the connection)
+/// - content or reasoning stuck in a repetition loop -> ResponseParseException
+///   `OUTPUT_DEGENERATE` (see [StreamWatchdog])
 class ChatCompletionsStream {
   ChatCompletionsStream._();
 
-  /// Runs one streaming call and folds the SSE chunks into one response map.
+  /// Runs one streaming call and folds the SSE chunks into one response map; [watchdog] guards against repetition loops.
   static Future<Map<String, dynamic>> post({
     required http.Client client,
     required Uri uri,
@@ -32,6 +164,7 @@ class ChatCompletionsStream {
     Duration idleTimeout = const Duration(seconds: 180),
     bool includeUsage = true,
     void Function(String delta)? onDelta,
+    StreamWatchdog watchdog = const StreamWatchdog(),
   }) async {
     final body = Map<String, dynamic>.from(payload)..['stream'] = true;
     if (includeUsage) body['stream_options'] = {'include_usage': true};
@@ -79,6 +212,8 @@ class ChatCompletionsStream {
     // --- read SSE ------------------------------------------------------------
     final content = StringBuffer();
     final reasoning = StringBuffer();
+    final contentWatch = watchdog.enabled ? _WatchedChannel(watchdog, 'content') : null;
+    final reasoningWatch = watchdog.enabled ? _WatchedChannel(watchdog, 'reasoning') : null;
     String? id;
     String? model;
     String? finishReason;
@@ -150,9 +285,13 @@ class ChatCompletionsStream {
         if (text.isNotEmpty) {
           content.write(text);
           onDelta?.call(text);
+          contentWatch?.add(text, providerLabel);
         }
         final think = _text(delta['reasoning_content'] ?? delta['reasoning']);
-        if (think.isNotEmpty) reasoning.write(think);
+        if (think.isNotEmpty) {
+          reasoning.write(think);
+          reasoningWatch?.add(think, providerLabel);
+        }
       }
     } on TimeoutException catch (e) {
       throw _net(
