@@ -47,7 +47,47 @@ Map<String, dynamic> _bodyOf(http.Request request) => jsonDecode(request.body) a
 
 String _sse(Map<String, dynamic> chunk) => 'data: ${jsonEncode(chunk)}\n\n';
 
+TypeMatcher<ResponseParseException> _truncated(String finishReason, {int? outputTokens, bool usage = true}) {
+  var m = isA<ResponseParseException>()
+      .having((e) => e.retryable, 'retryable', isFalse)
+      .having((e) => e.detailsCode, 'detailsCode', 'OUTPUT_TRUNCATED')
+      .having((e) => e.phase, 'phase', 'response_parse')
+      .having((e) => e.finishReason, 'finishReason', finishReason);
+  if (usage) {
+    m = m.having((e) => e.usage, 'usage', isNotNull);
+    if (outputTokens != null) {
+      m = m.having((e) => e.usage?.outputTokens, 'usage.outputTokens', outputTokens);
+    }
+  } else {
+    m = m.having((e) => e.usage, 'usage', isNull);
+  }
+  return m;
+}
+
 void main() {
+  group('AiApiException', () {
+    test('toString unchanged without finishReason/usage', () {
+      final e = ResponseParseException('boom', detailsCode: 'X');
+      expect(e.toString(), 'AiApiException(HTTP 200 [X], phase=response_parse, retryable=true): boom');
+      expect(e.finishReason, isNull);
+      expect(e.usage, isNull);
+    });
+
+    test('toString appends finishReason and usage when present', () {
+      final e = ResponseParseException(
+        'cut',
+        retryable: false,
+        detailsCode: 'OUTPUT_TRUNCATED',
+        finishReason: 'length',
+        usage: const CallUsage(provider: 'p', model: 'm', inputTokens: 3, outputTokens: 7, durationMs: 1),
+      );
+      final s = e.toString();
+      expect(s, startsWith('AiApiException(HTTP 200 [OUTPUT_TRUNCATED], phase=response_parse, retryable=false): cut'));
+      expect(s, contains('finishReason=length'));
+      expect(s, contains('usage=input 3/output 7/thoughts 0'));
+    });
+  });
+
   group('ClaudeProvider', () {
     test('request shape, part order, sniffed media type and usage', () async {
       late http.Request captured;
@@ -163,6 +203,54 @@ void main() {
             })),
       );
       await expectLater(provider.execute(_request()), throwsA(isA<ResponseParseException>()));
+    });
+
+    test('missing JSON with stop_reason end_turn stays retryable CLAUDE_MISSING_STRUCTURED_JSON', () async {
+      final provider = ClaudeProvider(
+        apiKey: 'k',
+        httpClient: MockClient((_) async => _json({
+              'content': [
+                {'type': 'text', 'text': 'just prose'},
+              ],
+              'stop_reason': 'end_turn',
+              'usage': {'input_tokens': 10, 'output_tokens': 5},
+            })),
+      );
+      await expectLater(
+        provider.execute(_request()),
+        throwsA(isA<ResponseParseException>()
+            .having((e) => e.retryable, 'retryable', isTrue)
+            .having((e) => e.detailsCode, 'detailsCode', 'CLAUDE_MISSING_STRUCTURED_JSON')),
+      );
+    });
+
+    test('stop_reason max_tokens + truncated JSON -> OUTPUT_TRUNCATED with finishReason and usage', () async {
+      final provider = ClaudeProvider(
+        apiKey: 'k',
+        httpClient: MockClient((_) async => _json({
+              'content': [
+                {'type': 'text', 'text': '{"summary":"o'},
+              ],
+              'stop_reason': 'max_tokens',
+              'usage': {'input_tokens': 10, 'output_tokens': 128000},
+            })),
+      );
+      await expectLater(provider.execute(_request()), throwsA(_truncated('max_tokens', outputTokens: 128000)));
+    });
+
+    test('stop_reason max_tokens + empty content -> OUTPUT_TRUNCATED', () async {
+      final provider = ClaudeProvider(
+        apiKey: 'k',
+        httpClient: MockClient((_) async => _json({
+              'content': <Object>[],
+              'stop_reason': 'max_tokens',
+              'usage': {'input_tokens': 4, 'output_tokens': 2048},
+            })),
+      );
+      await expectLater(
+        provider.execute(_request(maxTokens: 2048)),
+        throwsA(_truncated('max_tokens', outputTokens: 2048)),
+      );
     });
 
     test('client exception -> NetworkException retryable', () async {
@@ -292,6 +380,70 @@ void main() {
             })),
       );
       await expectLater(provider.execute(_request()), throwsA(isA<ResponseParseException>()));
+    });
+
+    test('non-JSON text with finishReason STOP stays retryable INVALID_STRUCTURED_JSON', () async {
+      final provider = GeminiProvider(
+        apiKey: 'g',
+        httpClient: MockClient((_) async => _json({
+              'candidates': [
+                {
+                  'content': {
+                    'parts': [
+                      {'text': 'sorry, no json'},
+                    ],
+                  },
+                  'finishReason': 'STOP',
+                },
+              ],
+            })),
+      );
+      await expectLater(
+        provider.execute(_request()),
+        throwsA(isA<ResponseParseException>()
+            .having((e) => e.retryable, 'retryable', isTrue)
+            .having((e) => e.detailsCode, 'detailsCode', 'GEMINI_INVALID_STRUCTURED_JSON')),
+      );
+    });
+
+    test('finishReason MAX_TOKENS + no parts -> OUTPUT_TRUNCATED with usage incl. thoughts', () async {
+      final provider = GeminiProvider(
+        apiKey: 'g',
+        httpClient: MockClient((_) async => _json({
+              'candidates': [
+                {
+                  'content': {'role': 'model'},
+                  'finishReason': 'MAX_TOKENS',
+                },
+              ],
+              'usageMetadata': {'promptTokenCount': 100, 'candidatesTokenCount': 0, 'thoughtsTokenCount': 8192},
+            })),
+      );
+      await expectLater(
+        provider.execute(_request(maxTokens: 8192)),
+        throwsA(_truncated('MAX_TOKENS', outputTokens: 0)
+            .having((e) => e.usage?.thoughtsTokens, 'usage.thoughtsTokens', 8192)
+            .having((e) => e.usage?.inputTokens, 'usage.inputTokens', 100)),
+      );
+    });
+
+    test('finishReason MAX_TOKENS + truncated JSON -> OUTPUT_TRUNCATED', () async {
+      final provider = GeminiProvider(
+        apiKey: 'g',
+        httpClient: MockClient((_) async => _json({
+              'candidates': [
+                {
+                  'content': {
+                    'parts': [
+                      {'text': '{"summary":"o'},
+                    ],
+                  },
+                  'finishReason': 'MAX_TOKENS',
+                },
+              ],
+            })),
+      );
+      await expectLater(provider.execute(_request()), throwsA(_truncated('MAX_TOKENS', usage: false)));
     });
   });
 
@@ -456,7 +608,55 @@ void main() {
         provider.execute(_request()),
         throwsA(isA<ResponseParseException>()
             .having((e) => e.retryable, 'retryable', isFalse)
-            .having((e) => e.detailsCode, 'detailsCode', 'OUTPUT_TRUNCATED')),
+            .having((e) => e.detailsCode, 'detailsCode', 'OUTPUT_TRUNCATED')
+            .having((e) => e.finishReason, 'finishReason', 'length')
+            .having((e) => e.message, 'message', contains('JSON truncated'))),
+      );
+    });
+
+    test('finish_reason length + empty content -> OUTPUT_TRUNCATED with finishReason and usage', () async {
+      final provider = OpenAiCompatibleProvider(
+        providerId: 'lyceum',
+        apiKey: 'k',
+        baseUrl: 'https://example.test/v1',
+        streaming: false,
+        httpClient: MockClient((_) async => _json({
+              'choices': [
+                {
+                  'message': {'content': ''},
+                  'finish_reason': 'length',
+                },
+              ],
+              'usage': {'prompt_tokens': 900, 'completion_tokens': 65536},
+            })),
+      );
+      await expectLater(
+        provider.execute(_request()),
+        throwsA(_truncated('length', outputTokens: 65536)
+            .having((e) => e.usage?.inputTokens, 'usage.inputTokens', 900)),
+      );
+    });
+
+    test('empty content with finish_reason stop stays retryable MISSING_STRUCTURED_JSON', () async {
+      final provider = OpenAiCompatibleProvider(
+        providerId: 'lyceum',
+        apiKey: 'k',
+        baseUrl: 'https://example.test/v1',
+        streaming: false,
+        httpClient: MockClient((_) async => _json({
+              'choices': [
+                {
+                  'message': {'content': ''},
+                  'finish_reason': 'stop',
+                },
+              ],
+            })),
+      );
+      await expectLater(
+        provider.execute(_request()),
+        throwsA(isA<ResponseParseException>()
+            .having((e) => e.retryable, 'retryable', isTrue)
+            .having((e) => e.detailsCode, 'detailsCode', 'LYCEUM_MISSING_STRUCTURED_JSON')),
       );
     });
 
@@ -514,6 +714,46 @@ void main() {
       expect(result.usage.outputTokens, 6);
       final raw = jsonDecode(result.rawResponse) as Map<String, dynamic>;
       expect(((raw['choices'] as List).first as Map)['finish_reason'], 'stop');
+    });
+
+    test('streaming: reasoning only, finish_reason length, empty content -> OUTPUT_TRUNCATED', () async {
+      final sseBody = StringBuffer()
+        ..write(_sse({
+          'id': 'c2',
+          'choices': [
+            {
+              'index': 0,
+              'delta': {'reasoning_content': 'Let me think...'},
+            },
+          ],
+        }))
+        ..write(_sse({
+          'id': 'c2',
+          'choices': [
+            {
+              'index': 0,
+              'delta': {'reasoning_content': ' still thinking'},
+              'finish_reason': 'length',
+            },
+          ],
+        }))
+        ..write(_sse({
+          'id': 'c2',
+          'choices': <Object>[],
+          'usage': {'prompt_tokens': 70, 'completion_tokens': 65536},
+        }))
+        ..write('data: [DONE]\n\n');
+
+      final provider = OpenAiCompatibleProvider(
+        providerId: 'lyceum',
+        apiKey: 'k',
+        baseUrl: 'https://example.test/v1',
+        httpClient: MockClient(
+          (_) async => http.Response(sseBody.toString(), 200, headers: {'content-type': 'text/event-stream'}),
+        ),
+      );
+
+      await expectLater(provider.execute(_request()), throwsA(_truncated('length', outputTokens: 65536)));
     });
 
     test('streaming HTTP 429 -> RateLimitException', () async {

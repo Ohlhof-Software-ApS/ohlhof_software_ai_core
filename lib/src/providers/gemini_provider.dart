@@ -62,8 +62,22 @@ class GeminiProvider implements StructuredProvider {
       detailsPrefix: _prefix,
     );
 
+    final finishReason = extractFinishReason(decoded);
+    final capHit = finishReason == 'MAX_TOKENS';
+    final cap = r.maxTokens > 0 ? '${r.maxTokens}' : 'provider default';
+    ResponseParseException truncated(String what) => ResponseParseException(
+      'Gemini output hit maxOutputTokens ($cap) — $what. Shrink the request or raise the cap.',
+      statusCode: res.statusCode,
+      rawResponse: res.body,
+      retryable: false,
+      detailsCode: 'OUTPUT_TRUNCATED',
+      finishReason: finishReason,
+      usage: _usageOrNull(decoded, r.model, stopwatch.elapsedMilliseconds),
+    );
+
     final text = extractText(decoded);
-    if (text == null) {
+    if (text == null || (capHit && text.trim().isEmpty)) {
+      if (capHit) throw truncated('no text content');
       throw ResponseParseException(
         'Gemini response missing text content.',
         statusCode: res.statusCode,
@@ -82,6 +96,7 @@ class GeminiProvider implements StructuredProvider {
     try {
       json = jsonDecode(clean);
     } on FormatException catch (e) {
+      if (capHit) throw truncated('JSON truncated');
       throw ResponseParseException(
         'Failed to parse Gemini JSON: ${e.message}',
         statusCode: res.statusCode,
@@ -91,6 +106,7 @@ class GeminiProvider implements StructuredProvider {
       );
     }
     if (json is! Map) {
+      if (capHit) throw truncated('structured output is not a JSON object');
       throw ResponseParseException(
         'Gemini structured output was not a JSON object.',
         statusCode: res.statusCode,
@@ -175,5 +191,30 @@ class GeminiProvider implements StructuredProvider {
     if (part is! Map) return null;
     final text = part['text'];
     return text is String ? text : null;
+  }
+
+  /// `candidates[0].finishReason`, or null when absent.
+  static String? extractFinishReason(Map<String, dynamic> response) {
+    final candidates = response['candidates'];
+    if (candidates is! List || candidates.isEmpty) return null;
+    final candidate = candidates.first;
+    if (candidate is! Map) return null;
+    final reason = candidate['finishReason'];
+    if (reason == null) return null;
+    final text = reason.toString();
+    return text.isEmpty ? null : text;
+  }
+
+  CallUsage? _usageOrNull(Map<String, dynamic> decoded, String model, int durationMs) {
+    final usage = decoded['usageMetadata'];
+    if (usage is! Map) return null;
+    return CallUsage(
+      provider: id,
+      model: model,
+      inputTokens: jsonInt(usage['promptTokenCount']),
+      outputTokens: jsonInt(usage['candidatesTokenCount']),
+      thoughtsTokens: jsonInt(usage['thoughtsTokenCount']),
+      durationMs: durationMs,
+    );
   }
 }

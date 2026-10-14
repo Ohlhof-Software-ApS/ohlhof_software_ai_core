@@ -99,8 +99,23 @@ class OpenAiCompatibleProvider implements StructuredProvider {
       raw = res.body;
     }
 
+    final finishReason = _finishReason(resp);
+    final capHit = finishReason == 'length';
+    final maxTokens = payload['max_tokens'];
+
     final text = extractContentText(resp);
     if (text == null || text.trim().isEmpty) {
+      if (capHit) {
+        throw ResponseParseException(
+          '$providerId output hit max_tokens ($maxTokens) with empty content — the output cap was exhausted '
+          'before any answer was written. Shrink the request or raise the cap.',
+          rawResponse: raw,
+          retryable: false,
+          detailsCode: 'OUTPUT_TRUNCATED',
+          finishReason: finishReason,
+          usage: _usageOrNull(resp, r.model, stopwatch.elapsedMilliseconds),
+        );
+      }
       throw ResponseParseException(
         'Empty assistant content in $providerId response.',
         rawResponse: raw,
@@ -109,13 +124,14 @@ class OpenAiCompatibleProvider implements StructuredProvider {
       );
     }
 
-    if (_finishReason(resp) == 'length') {
-      final maxTokens = payload['max_tokens'];
+    if (capHit) {
       throw ResponseParseException(
         '$providerId output hit max_tokens ($maxTokens) — JSON truncated. Shrink the request or raise the cap.',
         rawResponse: raw,
         retryable: false,
         detailsCode: 'OUTPUT_TRUNCATED',
+        finishReason: finishReason,
+        usage: _usageOrNull(resp, r.model, stopwatch.elapsedMilliseconds),
       );
     }
 
@@ -241,6 +257,18 @@ class OpenAiCompatibleProvider implements StructuredProvider {
       // Not a JSON object — reported as missing structured JSON by the caller.
     }
     return null;
+  }
+
+  CallUsage? _usageOrNull(Map<String, dynamic> resp, String model, int durationMs) {
+    final usage = resp['usage'];
+    if (usage is! Map) return null;
+    return CallUsage(
+      provider: id,
+      model: model,
+      inputTokens: jsonInt(usage['prompt_tokens'] ?? usage['input_tokens']),
+      outputTokens: jsonInt(usage['completion_tokens'] ?? usage['output_tokens']),
+      durationMs: durationMs,
+    );
   }
 
   static String? _finishReason(Map<String, dynamic> resp) {

@@ -1,3 +1,5 @@
+import '../usage/call_usage.dart';
+
 /// High-level failure category used by retry/orchestration logic.
 enum AiFailureCategory {
   /// The provider answered with an HTTP error.
@@ -36,6 +38,12 @@ class AiApiException implements Exception {
   /// Optional machine-readable code used for badges/logging.
   final String? detailsCode;
 
+  /// The provider's finish signal (e.g. `length`, `max_tokens`, `MAX_TOKENS`), when known.
+  final String? finishReason;
+
+  /// Token usage the provider reported for the failed call, when available.
+  final CallUsage? usage;
+
   /// Creates an AI API exception.
   AiApiException(
     this.statusCode,
@@ -45,6 +53,8 @@ class AiApiException implements Exception {
     this.retryable = false,
     this.phase = 'request',
     this.detailsCode,
+    this.finishReason,
+    this.usage,
   });
 
   @override
@@ -52,7 +62,15 @@ class AiApiException implements Exception {
     final code = (detailsCode ?? '').trim();
     final status = statusCode > 0 ? 'HTTP $statusCode' : 'NO_HTTP_STATUS';
     final codePart = code.isEmpty ? '' : ' [$code]';
-    return 'AiApiException($status$codePart, phase=$phase, retryable=$retryable): $message';
+    final base = 'AiApiException($status$codePart, phase=$phase, retryable=$retryable): $message';
+    final extras = <String>[];
+    final fr = finishReason;
+    if (fr != null && fr.isNotEmpty) extras.add('finishReason=$fr');
+    final u = usage;
+    if (u != null) {
+      extras.add('usage=input ${u.inputTokens}/output ${u.outputTokens}/thoughts ${u.thoughtsTokens}');
+    }
+    return extras.isEmpty ? base : '$base (${extras.join(', ')})';
   }
 }
 
@@ -132,6 +150,8 @@ class ResponseParseException extends AiApiException {
     bool retryable = true,
     String phase = 'response_parse',
     String? detailsCode,
+    String? finishReason,
+    CallUsage? usage,
   }) : super(
          statusCode,
          message,
@@ -140,6 +160,8 @@ class ResponseParseException extends AiApiException {
          retryable: retryable,
          phase: phase,
          detailsCode: detailsCode ?? 'RESPONSE_PARSE_FAILURE',
+         finishReason: finishReason,
+         usage: usage,
        );
 }
 
