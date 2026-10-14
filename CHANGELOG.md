@@ -1,3 +1,16 @@
+## 0.1.5
+- Output cap hits with empty or unparsable output are reported as `OUTPUT_TRUNCATED` (retryable false) with `finishReason` and `usage` for openai-compatible, Claude and Gemini providers.
+- Stream watchdog aborts repetition loops early as `OUTPUT_DEGENERATE` (retryable); thresholds configurable via the provider and `createProvider`, disable-able.
+- `extraBody` on `StageConfig` passes extra provider parameters to openai-compatible providers; reserved keys are protected and an absent value leaves the payload unchanged.
+
+## 0.1.4
+
+- hygiene
+
+## 0.1.3
+
+- hygiene
+
 ## 0.1.2
 
 - update price table

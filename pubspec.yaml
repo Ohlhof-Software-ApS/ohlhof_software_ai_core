@@ -1,6 +1,6 @@
 name: ohlhof_software_ai_core
 description: Ohlhof Software shared AI core - provider-agnostic structured calls, typed failures, retry, usage accounting, stage-routing seams and workspace safety primitives.
-version: 0.1.4
+version: 0.1.5
 publish_to: none
 repository: https://github.com/Ohlhof-Software-ApS/ohlhof_software_ai_core
 
