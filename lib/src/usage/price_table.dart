@@ -61,7 +61,7 @@ class PriceTable {
     'gpt-6-astra': TokenPrice(10.00, 50.00),
     'gpt': TokenPrice(2.00, 8.00),
     // Lyceum / open-weight models
-    'deepseek/deepseek-v4-pro': TokenPrice(1.75, 3.50),
+    'deepseek/deepseek-v4-pro': TokenPrice(2.0, 4.0),
     'deepseek/deepseek-v4-flash': TokenPrice(0.15, 0.30),
     'deepseek/deepseek-v4.1-flash': TokenPrice(0.5, 1.5),
     'deepseek': TokenPrice(1.75, 3.50),
@@ -70,7 +70,7 @@ class PriceTable {
     'moonshotai/kimi-k2.6': TokenPrice(1.00, 4.00),
     'kimi': TokenPrice(1.00, 4.00),
     'z-ai/glm-5.3-flash': TokenPrice(0.20, 0.50),
-    'z-ai/glm-5.3': TokenPrice(1.75, 4.50),
+    'z-ai/glm-5.3': TokenPrice(1.4, 4.40),
     'z-ai/glm-5.2': TokenPrice(1.50, 4.50),
     'glm': TokenPrice(1.50, 4.50),
     'qwen/qwen3.5': TokenPrice(0.40, 2.40),
