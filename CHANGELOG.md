@@ -1,3 +1,7 @@
+## 0.1.6
+
+- update/add prices for deepseek-v4-flash-0731 and deepseek/deepseek-v4-pro-0813,
+
 ## 0.1.5
 - Output cap hits with empty or unparsable output are reported as `OUTPUT_TRUNCATED` (retryable false) with `finishReason` and `usage` for openai-compatible, Claude and Gemini providers.
 - Stream watchdog aborts repetition loops early as `OUTPUT_DEGENERATE` (retryable); thresholds configurable via the provider and `createProvider`, disable-able.
