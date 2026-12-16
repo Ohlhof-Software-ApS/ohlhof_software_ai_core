@@ -65,10 +65,8 @@ class StructuredRequest {
 
   /// Extra provider request parameters merged into the payload last; null = payload unchanged.
   ///
-  /// Only the OpenAI-compatible provider merges it (reserved keys such as
-  /// model, messages, stream, tools, tool_choice, response_format and
-  /// max_tokens are skipped). Claude, Gemini and the OpenAI Responses provider
-  /// ignore it in this version.
+  /// OpenAI-compatible providers merge it (skipping reserved keys); Gemini reads
+  /// `thinkingLevel` when [reasoningEffort] is null; Claude and OpenAI Responses ignore it.
   final Map<String, Object?>? extraBody;
 
   /// Creates a structured request.

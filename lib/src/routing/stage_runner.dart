@@ -82,7 +82,7 @@ class StageRunner {
         images: images,
         files: files,
         contextSections: contextSections,
-        reasoningEffort: reasoningEffort,
+        reasoningEffort: reasoningEffort ?? resolved.thinkingLevel,
         extraBody: resolved.extraBody,
       );
 

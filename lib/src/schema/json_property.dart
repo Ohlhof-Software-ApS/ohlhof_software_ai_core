@@ -18,7 +18,7 @@ enum JsonPropertyType {
 
 /// The schema flavour a provider accepts.
 enum SchemaDialect {
-  /// Gemini responseJsonSchema: uppercase type names, no additionalProperties.
+  /// Gemini 4 responseJsonSchema: standard lowercase JSON Schema with additionalProperties:false.
   gemini,
 
   /// Anthropic output_config json_schema: lowercase, additionalProperties:false.
@@ -31,23 +31,19 @@ enum SchemaDialect {
   compat,
 }
 
-String _typeName(JsonPropertyType type, SchemaDialect d) =>
-    d == SchemaDialect.gemini ? type.name.toUpperCase() : type.name;
+String _typeName(JsonPropertyType type, SchemaDialect d) => type.name;
 
 Map<String, dynamic> _objectSchema(
   Map<String, JsonProperty> properties,
   List<String>? requiredProperties,
   SchemaDialect d,
 ) {
-  final result = <String, dynamic>{
+  return <String, dynamic>{
     'type': _typeName(JsonPropertyType.object, d),
     'properties': properties.map((k, v) => MapEntry(k, v.toSchema(d))),
     'required': requiredProperties ?? properties.keys.toList(),
+    'additionalProperties': false,
   };
-  if (d != SchemaDialect.gemini) {
-    result['additionalProperties'] = false;
-  }
-  return result;
 }
 
 /// One named property of a structured output schema.
@@ -154,15 +150,12 @@ class ObjectProperty extends JsonProperty {
 }
 
 /// Renders the root object schema of a structured call: all [props] required,
-/// additionalProperties:false in every dialect except gemini.
+/// additionalProperties:false in every dialect.
 Map<String, dynamic> renderRootSchema(List<JsonProperty> props, SchemaDialect d) {
-  final result = <String, dynamic>{
+  return <String, dynamic>{
     'type': _typeName(JsonPropertyType.object, d),
     'properties': {for (final p in props) p.name: p.toSchema(d)},
     'required': props.map((p) => p.name).toList(),
+    'additionalProperties': false,
   };
-  if (d != SchemaDialect.gemini) {
-    result['additionalProperties'] = false;
-  }
-  return result;
 }

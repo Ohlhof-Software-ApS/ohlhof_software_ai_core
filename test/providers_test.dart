@@ -317,34 +317,62 @@ void main() {
   });
 
   group('GeminiProvider', () {
-    test('request shape, declared mime, fence stripping and thoughts usage', () async {
+    http.Response geminiSse(List<Map<String, dynamic>> chunks) {
+      final body = chunks.map((c) => 'data: ${jsonEncode(c)}\n\n').join();
+      return http.Response(body, 200, headers: {'content-type': 'text/event-stream'});
+    }
+
+    test('request shape, SSE stream, declared mime, fence stripping, thinkingLevel and thoughts usage', () async {
       late http.Request captured;
       final provider = GeminiProvider(
         apiKey: 'g-key',
         httpClient: MockClient((req) async {
           captured = req;
-          return _json({
-            'candidates': [
-              {
-                'content': {
-                  'parts': [
-                    {'text': '```json\n{"summary":"ok"}\n```'},
-                  ],
+          return geminiSse([
+            {
+              'candidates': [
+                {
+                  'content': {
+                    'parts': [
+                      {'text': 'internal chain of thought', 'thought': true},
+                      {'text': '```json\n{"summary":'},
+                    ],
+                  },
                 },
+              ],
+              'usageMetadata': {'promptTokenCount': 100, 'candidatesTokenCount': 10, 'thoughtsTokenCount': 7},
+            },
+            {
+              'candidates': [
+                {
+                  'content': {
+                    'parts': [
+                      {'text': '"ok"}\n```'},
+                      {'text': '', 'thoughtSignature': 'abc'},
+                    ],
+                  },
+                  'finishReason': 'STOP',
+                },
+              ],
+              'usageMetadata': {
+                'promptTokenCount': 100,
+                'candidatesTokenCount': 20,
+                'thoughtsTokenCount': 7,
+                'cachedContentTokenCount': 40,
               },
-            ],
-            'usageMetadata': {'promptTokenCount': 100, 'candidatesTokenCount': 20, 'thoughtsTokenCount': 7},
-          });
+            },
+          ]);
         }),
       );
 
-      final result = await provider.execute(_request(model: 'gemini-3.1-pro'));
+      final result = await provider.execute(_request(model: 'gemini-4-hydrogen', reasoningEffort: 'low'));
 
       expect(
         captured.url.toString(),
-        'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-pro:generateContent',
+        'https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:streamGenerateContent?alt=sse',
       );
       expect(captured.headers['x-goog-api-key'], 'g-key');
+      expect(captured.headers['accept'], 'text/event-stream');
 
       final body = _bodyOf(captured);
       expect(body['system_instruction'], {
@@ -368,11 +396,13 @@ void main() {
       expect(config['responseMimeType'], 'application/json');
       expect(config['responseJsonSchema'], renderRootSchema([StringProperty('summary')], SchemaDialect.gemini));
       expect(config.containsKey('maxOutputTokens'), isFalse);
+      expect(config['thinkingConfig'], {'thinkingLevel': 'LOW'});
 
       expect(result.json, {'summary': 'ok'});
       expect(result.usage.inputTokens, 100);
       expect(result.usage.outputTokens, 20);
       expect(result.usage.thoughtsTokens, 7);
+      expect(result.usage.cachedTokens, 40);
       expect(result.usage.billableOutputTokens, 27);
       expect(result.providerId, 'gemini');
     });
@@ -383,17 +413,20 @@ void main() {
         apiKey: 'g',
         httpClient: MockClient((req) async {
           captured = req;
-          return _json({
-            'candidates': [
-              {
-                'content': {
-                  'parts': [
-                    {'text': '{"summary":"ok"}'},
-                  ],
+          return geminiSse([
+            {
+              'candidates': [
+                {
+                  'content': {
+                    'parts': [
+                      {'text': '{"summary":"ok"}'},
+                    ],
+                  },
+                  'finishReason': 'STOP',
                 },
-              },
-            ],
-          });
+              ],
+            },
+          ]);
         }),
       );
       await provider.execute(_request(maxTokens: 4096));
@@ -418,17 +451,20 @@ void main() {
     test('non-JSON text -> ResponseParseException', () async {
       final provider = GeminiProvider(
         apiKey: 'g',
-        httpClient: MockClient((_) async => _json({
-              'candidates': [
-                {
-                  'content': {
-                    'parts': [
-                      {'text': 'sorry, no json'},
-                    ],
+        httpClient: MockClient((_) async => geminiSse([
+              {
+                'candidates': [
+                  {
+                    'content': {
+                      'parts': [
+                        {'text': 'sorry, no json'},
+                      ],
+                    },
+                    'finishReason': 'STOP',
                   },
-                },
-              ],
-            })),
+                ],
+              },
+            ])),
       );
       await expectLater(provider.execute(_request()), throwsA(isA<ResponseParseException>()));
     });
@@ -436,18 +472,20 @@ void main() {
     test('non-JSON text with finishReason STOP stays retryable INVALID_STRUCTURED_JSON', () async {
       final provider = GeminiProvider(
         apiKey: 'g',
-        httpClient: MockClient((_) async => _json({
-              'candidates': [
-                {
-                  'content': {
-                    'parts': [
-                      {'text': 'sorry, no json'},
-                    ],
+        httpClient: MockClient((_) async => geminiSse([
+              {
+                'candidates': [
+                  {
+                    'content': {
+                      'parts': [
+                        {'text': 'sorry, no json'},
+                      ],
+                    },
+                    'finishReason': 'STOP',
                   },
-                  'finishReason': 'STOP',
-                },
-              ],
-            })),
+                ],
+              },
+            ])),
       );
       await expectLater(
         provider.execute(_request()),
@@ -460,15 +498,17 @@ void main() {
     test('finishReason MAX_TOKENS + no parts -> OUTPUT_TRUNCATED with usage incl. thoughts', () async {
       final provider = GeminiProvider(
         apiKey: 'g',
-        httpClient: MockClient((_) async => _json({
-              'candidates': [
-                {
-                  'content': {'role': 'model'},
-                  'finishReason': 'MAX_TOKENS',
-                },
-              ],
-              'usageMetadata': {'promptTokenCount': 100, 'candidatesTokenCount': 0, 'thoughtsTokenCount': 8192},
-            })),
+        httpClient: MockClient((_) async => geminiSse([
+              {
+                'candidates': [
+                  {
+                    'content': {'role': 'model'},
+                    'finishReason': 'MAX_TOKENS',
+                  },
+                ],
+                'usageMetadata': {'promptTokenCount': 100, 'candidatesTokenCount': 0, 'thoughtsTokenCount': 8192},
+              },
+            ])),
       );
       await expectLater(
         provider.execute(_request(maxTokens: 8192)),
@@ -481,18 +521,20 @@ void main() {
     test('finishReason MAX_TOKENS + truncated JSON -> OUTPUT_TRUNCATED', () async {
       final provider = GeminiProvider(
         apiKey: 'g',
-        httpClient: MockClient((_) async => _json({
-              'candidates': [
-                {
-                  'content': {
-                    'parts': [
-                      {'text': '{"summary":"o'},
-                    ],
+        httpClient: MockClient((_) async => geminiSse([
+              {
+                'candidates': [
+                  {
+                    'content': {
+                      'parts': [
+                        {'text': '{"summary":"o'},
+                      ],
+                    },
+                    'finishReason': 'MAX_TOKENS',
                   },
-                  'finishReason': 'MAX_TOKENS',
-                },
-              ],
-            })),
+                ],
+              },
+            ])),
       );
       await expectLater(provider.execute(_request()), throwsA(_truncated('MAX_TOKENS', usage: false)));
     });
@@ -925,10 +967,12 @@ void main() {
       expect(result.json['summary'], startsWith('loop loop '));
     });
 
-    test('other kinds accept and ignore the watchdog', () {
+    test('forwards the watchdog to gemini and other kinds accept it cleanly', () {
       const wd = StreamWatchdog.disabled();
       expect(createProvider(id: 'x', kind: 'anthropic', apiKey: 'k', watchdog: wd), isA<ClaudeProvider>());
-      expect(createProvider(id: 'x', kind: 'gemini', apiKey: 'k', watchdog: wd), isA<GeminiProvider>());
+      final gem = createProvider(id: 'x', kind: 'gemini', apiKey: 'k', watchdog: wd);
+      expect(gem, isA<GeminiProvider>());
+      expect((gem as GeminiProvider).watchdog.enabled, isFalse);
       expect(createProvider(id: 'x', kind: 'openai', apiKey: 'k', watchdog: wd), isA<OpenAiResponsesProvider>());
     });
   });

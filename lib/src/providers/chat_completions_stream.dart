@@ -102,15 +102,21 @@ class StreamWatchdog {
 }
 
 /// Rolling tail of one delta channel (content or reasoning) under watch.
-class _WatchedChannel {
-  _WatchedChannel(this.watchdog, this.name);
+class StreamWatchdogChannel {
+  /// Creates a channel tracker bound to [watchdog] and [name].
+  StreamWatchdogChannel(this.watchdog, this.name);
 
+  /// Active watchdog settings.
   final StreamWatchdog watchdog;
+
+  /// Human-readable channel name (`content` or `reasoning`).
   final String name;
   String _tail = '';
   int _sinceCheck = 0;
   int _total = 0;
 
+  /// Feeds [text] into the rolling tail and throws a retryable `OUTPUT_DEGENERATE`
+  /// [ResponseParseException] when a repetition loop is detected.
   void add(String text, String providerLabel) {
     _total += text.length;
     _sinceCheck += text.length;
@@ -212,8 +218,8 @@ class ChatCompletionsStream {
     // --- read SSE ------------------------------------------------------------
     final content = StringBuffer();
     final reasoning = StringBuffer();
-    final contentWatch = watchdog.enabled ? _WatchedChannel(watchdog, 'content') : null;
-    final reasoningWatch = watchdog.enabled ? _WatchedChannel(watchdog, 'reasoning') : null;
+    final contentWatch = watchdog.enabled ? StreamWatchdogChannel(watchdog, 'content') : null;
+    final reasoningWatch = watchdog.enabled ? StreamWatchdogChannel(watchdog, 'reasoning') : null;
     String? id;
     String? model;
     String? finishReason;

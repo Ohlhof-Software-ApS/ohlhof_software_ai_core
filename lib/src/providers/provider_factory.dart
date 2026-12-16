@@ -15,9 +15,9 @@ const List<String> kProviderKinds = ['anthropic', 'gemini', 'openai', 'openai_co
 ///
 /// [id] names the provider for openai_compatible (the others keep their fixed
 /// ids claude/gemini/openai). openai_compatible requires [baseUrl].
-/// [watchdog] configures the stream repetition watchdog of the
-/// openai_compatible provider only (null = the default `StreamWatchdog()`,
-/// `StreamWatchdog.disabled()` switches it off); every other kind ignores it.
+/// [watchdog] configures the stream repetition watchdog for streaming
+/// providers (`gemini` and `openai_compatible`; null = the default
+/// `StreamWatchdog()`, `StreamWatchdog.disabled()` switches it off).
 /// Unknown kinds throw ArgumentError.
 StructuredProvider createProvider({
   required String id,
@@ -33,7 +33,13 @@ StructuredProvider createProvider({
     case 'anthropic':
       return ClaudeProvider(apiKey: apiKey, httpClient: httpClient, baseUrl: baseUrl, timeout: timeout);
     case 'gemini':
-      return GeminiProvider(apiKey: apiKey, httpClient: httpClient, baseUrl: baseUrl, timeout: timeout);
+      return GeminiProvider(
+        apiKey: apiKey,
+        httpClient: httpClient,
+        baseUrl: baseUrl,
+        timeout: timeout,
+        watchdog: watchdog,
+      );
     case 'openai':
       return OpenAiResponsesProvider(apiKey: apiKey, httpClient: httpClient, baseUrl: baseUrl, timeout: timeout);
     case 'openai_compatible':

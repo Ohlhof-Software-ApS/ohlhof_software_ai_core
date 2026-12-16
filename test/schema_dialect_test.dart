@@ -18,41 +18,7 @@ void main() {
     requiredProperties: const ['a'],
   );
 
-  group('gemini', () {
-    const d = SchemaDialect.gemini;
-    test('array of objects with nested array', () {
-      expect(array.toSchema(d), {
-        'type': 'ARRAY',
-        'items': {
-          'type': 'OBJECT',
-          'properties': {
-            'title': {'type': 'STRING'},
-            'tags': {
-              'type': 'ARRAY',
-              'items': {'type': 'STRING'},
-            },
-          },
-          'required': ['title', 'tags'],
-        },
-      });
-    });
-    test('primitives', () {
-      expect(flag.toSchema(d), {'type': 'BOOLEAN'});
-      expect(score.toSchema(d), {'type': 'NUMBER'});
-    });
-    test('object with explicit required', () {
-      expect(obj.toSchema(d), {
-        'type': 'OBJECT',
-        'properties': {
-          'a': {'type': 'STRING'},
-          'b': {'type': 'NUMBER'},
-        },
-        'required': ['a'],
-      });
-    });
-  });
-
-  for (final d in [SchemaDialect.claude, SchemaDialect.compat, SchemaDialect.openaiStrict]) {
+  for (final d in [SchemaDialect.gemini, SchemaDialect.claude, SchemaDialect.compat, SchemaDialect.openaiStrict]) {
     group(d.name, () {
       test('array of objects with nested array', () {
         expect(array.toSchema(d), {
@@ -93,33 +59,25 @@ void main() {
     });
   }
 
-  test('toJson(isGemini) matches the API helper', () {
-    expect(flag.toJson(isGemini: true), {'type': 'BOOLEAN'});
+  test('toJson(isGemini) renders standard lowercase Gemini 4 JSON Schema', () {
+    expect(flag.toJson(isGemini: true), {'type': 'boolean'});
     expect(flag.toJson(), {'type': 'boolean'});
   });
 
   group('renderRootSchema', () {
     final props = <JsonProperty>[StringProperty('summary'), flag];
-    test('gemini', () {
-      expect(renderRootSchema(props, SchemaDialect.gemini), {
-        'type': 'OBJECT',
-        'properties': {
-          'summary': {'type': 'STRING'},
-          'ok': {'type': 'BOOLEAN'},
-        },
-        'required': ['summary', 'ok'],
+    for (final d in [SchemaDialect.gemini, SchemaDialect.claude]) {
+      test(d.name, () {
+        expect(renderRootSchema(props, d), {
+          'type': 'object',
+          'properties': {
+            'summary': {'type': 'string'},
+            'ok': {'type': 'boolean'},
+          },
+          'required': ['summary', 'ok'],
+          'additionalProperties': false,
+        });
       });
-    });
-    test('claude', () {
-      expect(renderRootSchema(props, SchemaDialect.claude), {
-        'type': 'object',
-        'properties': {
-          'summary': {'type': 'string'},
-          'ok': {'type': 'boolean'},
-        },
-        'required': ['summary', 'ok'],
-        'additionalProperties': false,
-      });
-    });
+    }
   });
 }

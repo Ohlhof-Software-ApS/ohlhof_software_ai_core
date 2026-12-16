@@ -7,7 +7,7 @@ class CallUsage {
   /// Model id the call ran on.
   final String model;
 
-  /// Prompt/input tokens.
+  /// Prompt/input tokens (on Gemini, includes [cachedTokens]).
   final int inputTokens;
 
   /// Visible output tokens (Gemini: candidatesTokenCount only).
@@ -15,6 +15,9 @@ class CallUsage {
 
   /// Reasoning/thinking tokens, billed as output.
   final int thoughtsTokens;
+
+  /// Cached input tokens billed at the discounted cache rate (subset of [inputTokens]).
+  final int cachedTokens;
 
   /// Wall time of the call in milliseconds.
   final int durationMs;
@@ -26,11 +29,26 @@ class CallUsage {
     required this.inputTokens,
     required this.outputTokens,
     this.thoughtsTokens = 0,
+    this.cachedTokens = 0,
     required this.durationMs,
   });
 
   /// Output tokens that are billed: visible output plus thoughts.
   int get billableOutputTokens => outputTokens + thoughtsTokens;
+
+  /// Non-cached input tokens billed at the standard input rate.
+  int get nonCachedInputTokens => (inputTokens - cachedTokens).clamp(0, inputTokens);
+
+  /// Returns a combined usage record summing token counts and duration with [other].
+  CallUsage add(CallUsage other) => CallUsage(
+        provider: provider,
+        model: model,
+        inputTokens: inputTokens + other.inputTokens,
+        outputTokens: outputTokens + other.outputTokens,
+        thoughtsTokens: thoughtsTokens + other.thoughtsTokens,
+        cachedTokens: cachedTokens + other.cachedTokens,
+        durationMs: durationMs + other.durationMs,
+      );
 
   /// JSON representation.
   Map<String, dynamic> toJson() => {
@@ -39,6 +57,7 @@ class CallUsage {
         'inputTokens': inputTokens,
         'outputTokens': outputTokens,
         'thoughtsTokens': thoughtsTokens,
+        'cachedTokens': cachedTokens,
         'durationMs': durationMs,
       };
 
@@ -49,6 +68,7 @@ class CallUsage {
     int? inputTokens,
     int? outputTokens,
     int? thoughtsTokens,
+    int? cachedTokens,
     int? durationMs,
   }) {
     return CallUsage(
@@ -57,6 +77,7 @@ class CallUsage {
       inputTokens: inputTokens ?? this.inputTokens,
       outputTokens: outputTokens ?? this.outputTokens,
       thoughtsTokens: thoughtsTokens ?? this.thoughtsTokens,
+      cachedTokens: cachedTokens ?? this.cachedTokens,
       durationMs: durationMs ?? this.durationMs,
     );
   }

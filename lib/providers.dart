@@ -5,6 +5,8 @@ library;
 
 export 'src/providers/chat_completions_stream.dart';
 export 'src/providers/claude_provider.dart';
+export 'src/providers/gemini_decisions_client.dart';
+export 'src/providers/gemini_image_generator.dart';
 export 'src/providers/gemini_provider.dart';
 export 'src/providers/http_error_mapper.dart';
 export 'src/providers/openai_compatible_provider.dart';

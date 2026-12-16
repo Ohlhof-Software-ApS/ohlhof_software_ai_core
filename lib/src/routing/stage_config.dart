@@ -11,6 +11,9 @@ class StageConfig {
   /// Output token budget; 0 = provider default.
   final int maxTokens;
 
+  /// Optional provider thinking/reasoning level (e.g. Gemini 4 `low|medium|high|xhigh`).
+  final String? thinkingLevel;
+
   /// Extra provider request parameters (e.g. `reasoning_effort`, `temperature`,
   /// penalties) merged into the payload by providers that support it; null = none.
   ///
@@ -18,15 +21,23 @@ class StageConfig {
   final Map<String, Object?>? extraBody;
 
   /// Creates a stage config.
-  const StageConfig({required this.providerId, required this.model, this.maxTokens = 0, this.extraBody});
+  const StageConfig({
+    required this.providerId,
+    required this.model,
+    this.maxTokens = 0,
+    this.thinkingLevel,
+    this.extraBody,
+  });
 
-  /// JSON representation (for logs and call records); `extraBody` only appears when set and non-empty.
+  /// JSON representation (for logs and call records); optional fields only appear when set.
   Map<String, dynamic> toJson() {
     final extra = extraBody;
+    final thinking = thinkingLevel?.trim();
     return {
       'providerId': providerId,
       'model': model,
       'maxTokens': maxTokens,
+      if (thinking != null && thinking.isNotEmpty) 'thinkingLevel': thinking,
       if (extra != null && extra.isNotEmpty) 'extraBody': Map<String, Object?>.from(extra),
     };
   }
@@ -34,9 +45,12 @@ class StageConfig {
   @override
   String toString() {
     final extra = extraBody;
-    final base = 'StageConfig($providerId/$model, maxTokens=$maxTokens';
-    if (extra == null || extra.isEmpty) return '$base)';
-    return '$base, extraBody=${extra.keys.join(',')})';
+    final thinking = thinkingLevel?.trim();
+    final buf = StringBuffer('StageConfig($providerId/$model, maxTokens=$maxTokens');
+    if (thinking != null && thinking.isNotEmpty) buf.write(', thinkingLevel=$thinking');
+    if (extra != null && extra.isNotEmpty) buf.write(', extraBody=${extra.keys.join(',')}');
+    buf.write(')');
+    return buf.toString();
   }
 }
 
