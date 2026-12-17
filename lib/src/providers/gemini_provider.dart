@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:http/http.dart' as http;
 
+import '../call/context_image.dart';
 import '../call/structured_call.dart';
 import '../failures/ai_exceptions.dart';
 import '../schema/json_property.dart';
@@ -99,15 +100,146 @@ class GeminiProvider implements StructuredProvider {
 
   @override
   Future<StructuredResult> execute(StructuredRequest r) async {
+    final basePayload = buildPayload(r);
+    final loop = await _runStreamingLoop(
+      model: r.model,
+      basePayload: basePayload,
+    );
+
+    final capHit = loop.finishReason == 'MAX_TOKENS';
+    final cap = r.maxTokens > 0 ? '${r.maxTokens}' : 'provider default';
+    ResponseParseException truncated(String what) => ResponseParseException(
+      'Gemini output hit maxOutputTokens ($cap) — $what. Shrink the request or raise the cap.',
+      statusCode: 200,
+      rawResponse: loop.rawSummary,
+      retryable: false,
+      detailsCode: 'OUTPUT_TRUNCATED',
+      finishReason: loop.finishReason,
+      usage: loop.sawUsage ? loop.usage : null,
+    );
+
+    final text = loop.text;
+    if (text.trim().isEmpty) {
+      if (capHit) throw truncated('no text content');
+      throw ResponseParseException(
+        'Gemini response missing text content (finishReason=${loop.finishReason}).',
+        statusCode: 200,
+        rawResponse: loop.rawSummary,
+        retryable: true,
+        detailsCode: '${_prefix}_MISSING_TEXT',
+        finishReason: loop.finishReason,
+        usage: loop.sawUsage ? loop.usage : null,
+      );
+    }
+
+    final clean = stripOuterMarkdownFence(text);
+
+    dynamic json;
+    try {
+      json = jsonDecode(clean);
+    } on FormatException catch (e) {
+      if (capHit) throw truncated('JSON truncated');
+      throw ResponseParseException(
+        'Failed to parse Gemini JSON: ${e.message}',
+        statusCode: 200,
+        rawResponse: loop.rawSummary,
+        retryable: true,
+        detailsCode: '${_prefix}_INVALID_STRUCTURED_JSON',
+        finishReason: loop.finishReason,
+        usage: loop.usage,
+      );
+    }
+    if (json is! Map) {
+      if (capHit) throw truncated('structured output is not a JSON object');
+      throw ResponseParseException(
+        'Gemini structured output was not a JSON object.',
+        statusCode: 200,
+        rawResponse: loop.rawSummary,
+        retryable: true,
+        detailsCode: '${_prefix}_NOT_AN_OBJECT',
+        finishReason: loop.finishReason,
+        usage: loop.usage,
+      );
+    }
+
+    return StructuredResult(
+      json: Map<String, dynamic>.from(json),
+      usage: loop.usage,
+      rawResponse: loop.rawSummary,
+      providerId: id,
+    );
+  }
+
+  /// Streams non-thought text deltas incrementally over `:streamGenerateContent?alt=sse`
+  /// (e.g., for NDJSON declarative UI patch streaming with `<1s` TTFI) while keeping
+  /// `part.thought == true` filtering, automatic Long Decode `CONTINUATION` handling,
+  /// [StreamWatchdog] loop protection, and full [CallUsage] accounting.
+  Future<TextStreamResult> streamText({
+    required String model,
+    required String systemInstructions,
+    required String input,
+    required void Function(String delta) onTextDelta,
+    List<ContextImage> images = const [],
+    List<FileAttachment> files = const [],
+    List<String> contextSections = const [],
+    int maxTokens = 0,
+    String? thinkingLevel,
+    String responseMimeType = 'text/plain',
+  }) async {
+    final basePayload = buildTextPayload(
+      systemInstructions: systemInstructions,
+      input: input,
+      images: images,
+      files: files,
+      contextSections: contextSections,
+      maxTokens: maxTokens,
+      thinkingLevel: thinkingLevel,
+      responseMimeType: responseMimeType,
+    );
+
+    final loop = await _runStreamingLoop(
+      model: model,
+      basePayload: basePayload,
+      onTextDelta: onTextDelta,
+    );
+
+    if (loop.text.trim().isEmpty) {
+      throw ResponseParseException(
+        'Gemini text stream returned empty content (finishReason=${loop.finishReason}).',
+        statusCode: 200,
+        rawResponse: loop.rawSummary,
+        retryable: true,
+        detailsCode: '${_prefix}_MISSING_TEXT',
+        finishReason: loop.finishReason,
+        usage: loop.sawUsage ? loop.usage : null,
+      );
+    }
+
+    return TextStreamResult(
+      text: loop.text,
+      usage: loop.usage,
+      rawResponse: loop.rawSummary,
+      providerId: id,
+      finishReason: loop.finishReason,
+      firstDeltaMs: loop.firstDeltaMs,
+      legs: loop.legs,
+      chunks: loop.chunks,
+    );
+  }
+
+  Future<_GeminiLoopResult> _runStreamingLoop({
+    required String model,
+    required Map<String, dynamic> basePayload,
+    void Function(String delta)? onTextDelta,
+  }) async {
     final sw = Stopwatch()..start();
-    final uri = Uri.parse('$baseUrl/models/${r.model}:streamGenerateContent?alt=sse');
+    final uri = Uri.parse('$baseUrl/models/$model:streamGenerateContent?alt=sse');
     final headers = <String, String>{
       'Content-Type': 'application/json',
       'Accept': 'text/event-stream',
       'x-goog-api-key': apiKey,
     };
 
-    final basePayload = buildPayload(r);
     final contentBuf = StringBuffer();
     final thoughtBuf = StringBuffer();
     final contentWatch = watchdog.enabled ? StreamWatchdogChannel(watchdog, 'content') : null;
@@ -120,9 +252,17 @@ class GeminiProvider implements StructuredProvider {
     var sawUsage = false;
     var totalChunks = 0;
     var legs = 0;
+    var firstDeltaMs = -1;
     late String finishReason;
     String? continuationToken;
     String? modelVersion;
+
+    void handleDelta(String delta) {
+      if (firstDeltaMs < 0 && delta.isNotEmpty) {
+        firstDeltaMs = sw.elapsedMilliseconds;
+      }
+      onTextDelta?.call(delta);
+    }
 
     while (true) {
       legs++;
@@ -139,6 +279,7 @@ class GeminiProvider implements StructuredProvider {
         thoughtBuf: thoughtBuf,
         contentWatch: contentWatch,
         thoughtWatch: thoughtWatch,
+        onTextDelta: handleDelta,
       );
 
       totalChunks += leg.chunks;
@@ -179,7 +320,7 @@ class GeminiProvider implements StructuredProvider {
             finishReason: finishReason,
             usage: CallUsage(
               provider: id,
-              model: r.model,
+              model: model,
               inputTokens: totalInputTokens,
               outputTokens: totalOutputTokens,
               thoughtsTokens: totalThoughtsTokens,
@@ -198,7 +339,7 @@ class GeminiProvider implements StructuredProvider {
     sw.stop();
     final totalUsage = CallUsage(
       provider: id,
-      model: r.model,
+      model: model,
       inputTokens: totalInputTokens,
       outputTokens: totalOutputTokens,
       thoughtsTokens: totalThoughtsTokens,
@@ -207,10 +348,11 @@ class GeminiProvider implements StructuredProvider {
     );
 
     final rawSummary = jsonEncode({
-      'modelVersion': modelVersion ?? r.model,
+      'modelVersion': modelVersion ?? model,
       'finishReason': finishReason,
       'legs': legs,
       'chunks': totalChunks,
+      if (firstDeltaMs >= 0) 'firstDeltaMs': firstDeltaMs,
       'text': contentBuf.toString(),
       if (thoughtBuf.isNotEmpty) 'thoughtsChars': thoughtBuf.length,
       'usageMetadata': {
@@ -221,67 +363,15 @@ class GeminiProvider implements StructuredProvider {
       },
     });
 
-    final capHit = finishReason == 'MAX_TOKENS';
-    final cap = r.maxTokens > 0 ? '${r.maxTokens}' : 'provider default';
-    ResponseParseException truncated(String what) => ResponseParseException(
-      'Gemini output hit maxOutputTokens ($cap) — $what. Shrink the request or raise the cap.',
-      statusCode: 200,
-      rawResponse: rawSummary,
-      retryable: false,
-      detailsCode: 'OUTPUT_TRUNCATED',
-      finishReason: finishReason,
-      usage: sawUsage ? totalUsage : null,
-    );
-
-    final text = contentBuf.toString();
-    if (text.trim().isEmpty) {
-      if (capHit) throw truncated('no text content');
-      throw ResponseParseException(
-        'Gemini response missing text content (finishReason=$finishReason).',
-        statusCode: 200,
-        rawResponse: rawSummary,
-        retryable: true,
-        detailsCode: '${_prefix}_MISSING_TEXT',
-        finishReason: finishReason,
-        usage: sawUsage ? totalUsage : null,
-      );
-    }
-
-    final clean = stripOuterMarkdownFence(text);
-
-    dynamic json;
-    try {
-      json = jsonDecode(clean);
-    } on FormatException catch (e) {
-      if (capHit) throw truncated('JSON truncated');
-      throw ResponseParseException(
-        'Failed to parse Gemini JSON: ${e.message}',
-        statusCode: 200,
-        rawResponse: rawSummary,
-        retryable: true,
-        detailsCode: '${_prefix}_INVALID_STRUCTURED_JSON',
-        finishReason: finishReason,
-        usage: totalUsage,
-      );
-    }
-    if (json is! Map) {
-      if (capHit) throw truncated('structured output is not a JSON object');
-      throw ResponseParseException(
-        'Gemini structured output was not a JSON object.',
-        statusCode: 200,
-        rawResponse: rawSummary,
-        retryable: true,
-        detailsCode: '${_prefix}_NOT_AN_OBJECT',
-        finishReason: finishReason,
-        usage: totalUsage,
-      );
-    }
-
-    return StructuredResult(
-      json: Map<String, dynamic>.from(json),
+    return _GeminiLoopResult(
+      text: contentBuf.toString(),
       usage: totalUsage,
-      rawResponse: rawSummary,
-      providerId: id,
+      rawSummary: rawSummary,
+      finishReason: finishReason,
+      sawUsage: sawUsage,
+      firstDeltaMs: firstDeltaMs,
+      legs: legs,
+      chunks: totalChunks,
     );
   }
 
@@ -294,6 +384,7 @@ class GeminiProvider implements StructuredProvider {
     required StringBuffer thoughtBuf,
     required StreamWatchdogChannel? contentWatch,
     required StreamWatchdogChannel? thoughtWatch,
+    void Function(String delta)? onTextDelta,
   }) async {
     final remaining = timeout - sw.elapsed;
     if (remaining <= Duration.zero) {
@@ -434,6 +525,7 @@ class GeminiProvider implements StructuredProvider {
           } else {
             contentBuf.write(text);
             contentWatch?.add(text, _label);
+            onTextDelta?.call(text);
           }
         }
       }
@@ -487,31 +579,54 @@ class GeminiProvider implements StructuredProvider {
     );
   }
 
+  /// The Gemini 4 generateContent/streamGenerateContent request body for free-form
+  /// or NDJSON streaming text calls (no rigid monolithic JSON schema wrapper).
+  /// Never sets `temperature`/`topP`/`topK` or `thinkingBudget`.
+  Map<String, dynamic> buildTextPayload({
+    required String systemInstructions,
+    required String input,
+    List<ContextImage> images = const [],
+    List<FileAttachment> files = const [],
+    List<String> contextSections = const [],
+    int maxTokens = 0,
+    String? thinkingLevel,
+    String responseMimeType = 'text/plain',
+    String? continuationToken,
+  }) {
+    final parts = _buildUserParts(
+      input: input,
+      images: images,
+      files: files,
+      contextSections: contextSections,
+    );
+    final effectiveThinking = normalizeThinkingLevel(thinkingLevel ?? defaultThinkingLevel);
+    final generationConfig = <String, dynamic>{
+      if (responseMimeType.trim().isNotEmpty) 'responseMimeType': responseMimeType.trim(),
+      if (maxTokens > 0) 'maxOutputTokens': maxTokens,
+      if (effectiveThinking != null) 'thinkingConfig': {'thinkingLevel': effectiveThinking},
+    };
+    return <String, dynamic>{
+      'system_instruction': {
+        'parts': [
+          {'text': systemInstructions},
+        ],
+      },
+      'contents': [
+        {'role': 'user', 'parts': parts},
+      ],
+      'generationConfig': generationConfig,
+      if (continuationToken != null && continuationToken.isNotEmpty) 'continuationToken': continuationToken,
+    };
+  }
+
   /// The Gemini 4 generateContent/streamGenerateContent request body for [r].
   Map<String, dynamic> buildPayload(StructuredRequest r, {String? continuationToken}) {
-    final parts = <Map<String, dynamic>>[];
-
-    final limit = r.images.length > kMaxContextImages ? kMaxContextImages : r.images.length;
-    for (var i = 0; i < limit; i++) {
-      final img = r.images[i];
-      final data = img.base64.trim();
-      if (data.isEmpty) continue;
-      parts.add({'text': '[Attached Image Context: ${img.description}]'});
-      parts.add({
-        'inline_data': {'mime_type': img.mimeType, 'data': data},
-      });
-    }
-
-    parts.add({'text': r.input});
-
-    for (final file in r.files) {
-      parts.add({'text': file.toMarkerText()});
-    }
-    for (final section in r.contextSections) {
-      final text = section.trim();
-      if (text.isEmpty) continue;
-      parts.add({'text': text});
-    }
+    final parts = _buildUserParts(
+      input: r.input,
+      images: r.images,
+      files: r.files,
+      contextSections: r.contextSections,
+    );
 
     final extraThinking = r.extraBody?['thinkingLevel']?.toString();
     final thinkingLevel = normalizeThinkingLevel(r.reasoningEffort ?? extraThinking ?? defaultThinkingLevel);
@@ -535,6 +650,39 @@ class GeminiProvider implements StructuredProvider {
       'generationConfig': generationConfig,
       if (continuationToken != null && continuationToken.isNotEmpty) 'continuationToken': continuationToken,
     };
+  }
+
+  List<Map<String, dynamic>> _buildUserParts({
+    required String input,
+    required List<ContextImage> images,
+    required List<FileAttachment> files,
+    required List<String> contextSections,
+  }) {
+    final parts = <Map<String, dynamic>>[];
+
+    final limit = images.length > kMaxContextImages ? kMaxContextImages : images.length;
+    for (var i = 0; i < limit; i++) {
+      final img = images[i];
+      final data = img.base64.trim();
+      if (data.isEmpty) continue;
+      parts.add({'text': '[Attached Image Context: ${img.description}]'});
+      parts.add({
+        'inline_data': {'mime_type': img.mimeType, 'data': data},
+      });
+    }
+
+    parts.add({'text': input});
+
+    for (final file in files) {
+      parts.add({'text': file.toMarkerText()});
+    }
+    for (final section in contextSections) {
+      final text = section.trim();
+      if (text.isEmpty) continue;
+      parts.add({'text': text});
+    }
+
+    return parts;
   }
 
   /// Strips an outer markdown code fence (` ```json ... ``` `) without touching inner backticks.
@@ -578,6 +726,67 @@ class GeminiProvider implements StructuredProvider {
 
   static NetworkException _net(String msg, int status, String phase, String code) =>
       NetworkException(msg, statusCode: status, retryable: true, phase: phase, detailsCode: code);
+}
+
+/// Result of a streaming text call ([GeminiProvider.streamText]).
+class TextStreamResult {
+  /// Full concatenated non-thought output text.
+  final String text;
+
+  /// Cumulative token and timing telemetry across all continuation legs.
+  final CallUsage usage;
+
+  /// Diagnostic summary JSON suitable for persistence/debugging.
+  final String rawResponse;
+
+  /// Provider identifier (`'gemini'`).
+  final String providerId;
+
+  /// Final candidate `finishReason` (e.g. `'STOP'`).
+  final String finishReason;
+
+  /// Elapsed milliseconds until the first non-thought text delta arrived (`-1` if none).
+  final int firstDeltaMs;
+
+  /// Number of stream legs executed (1 unless Long Decode `CONTINUATION` occurred).
+  final int legs;
+
+  /// Total SSE chunks processed across all legs.
+  final int chunks;
+
+  /// Creates a text stream result.
+  const TextStreamResult({
+    required this.text,
+    required this.usage,
+    required this.rawResponse,
+    required this.providerId,
+    required this.finishReason,
+    required this.firstDeltaMs,
+    required this.legs,
+    required this.chunks,
+  });
+}
+
+class _GeminiLoopResult {
+  final String text;
+  final CallUsage usage;
+  final String rawSummary;
+  final String finishReason;
+  final bool sawUsage;
+  final int firstDeltaMs;
+  final int legs;
+  final int chunks;
+
+  const _GeminiLoopResult({
+    required this.text,
+    required this.usage,
+    required this.rawSummary,
+    required this.finishReason,
+    required this.sawUsage,
+    required this.firstDeltaMs,
+    required this.legs,
+    required this.chunks,
+  });
 }
 
 class _GeminiStreamLeg {

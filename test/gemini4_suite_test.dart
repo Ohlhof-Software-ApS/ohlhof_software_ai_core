@@ -388,6 +388,76 @@ void main() {
       expect(table.costUsd(const CallUsage(provider: 'gemini', model: 'gemini-decision-1', inputTokens: 1000000, outputTokens: 0, durationMs: 200)), closeTo(0.10, 1e-9));
     });
   });
+
+  group('GeminiProvider.streamText incremental NDJSON streaming', () {
+    test('emits non-thought deltas live, filters thoughts, handles CONTINUATION, and tracks firstDeltaMs', () async {
+      final capturedBodies = <Map<String, dynamic>>[];
+      var legCall = 0;
+
+      final mockClient = MockClient.streaming((request, bodyStream) async {
+        final rawBody = await bodyStream.bytesToString();
+        capturedBodies.add(jsonDecode(rawBody) as Map<String, dynamic>);
+        legCall++;
+
+        if (legCall == 1) {
+          final sse = [
+            'data: ${jsonEncode({'candidates': [{'content': {'parts': [{'text': 'Internal chain of thought...', 'thought': true}]}}]})}',
+            '',
+            'data: ${jsonEncode({'candidates': [{'content': {'parts': [{'text': '{"op":"set_theme","primary":"#0f766e"}\n'}]}}]})}',
+            '',
+            'data: ${jsonEncode({'candidates': [{'finishReason': 'CONTINUATION', 'continuationToken': 'tok-leg-2', 'content': {'parts': [{'text': '{"op":"upsert_project",'}]}}], 'usageMetadata': {'promptTokenCount': 120, 'candidatesTokenCount': 30, 'thoughtsTokenCount': 15}})}',
+            '',
+          ].join('\n');
+          return http.StreamedResponse(Stream.value(utf8.encode(sse)), 200);
+        }
+
+        final sse = [
+          'data: ${jsonEncode({'candidates': [{'finishReason': 'STOP', 'content': {'parts': [{'text': '"projectKey":"app"}\n'}]}}], 'usageMetadata': {'promptTokenCount': 40, 'candidatesTokenCount': 20, 'thoughtsTokenCount': 5}})}',
+          '',
+        ].join('\n');
+        return http.StreamedResponse(Stream.value(utf8.encode(sse)), 200);
+      });
+
+      final provider = GeminiProvider(
+        apiKey: 'test-key',
+        baseUrl: 'http://127.0.0.1:4001/v1beta',
+        httpClient: mockClient,
+      );
+
+      final deltas = <String>[];
+      final res = await provider.streamText(
+        model: 'gemini-4-hydrogen',
+        systemInstructions: 'Emit strict NDJSON ops.',
+        input: 'Build a craftsman mobile app.',
+        thinkingLevel: 'low',
+        maxTokens: 4096,
+        onTextDelta: deltas.add,
+      );
+
+      expect(deltas, [
+        '{"op":"set_theme","primary":"#0f766e"}\n',
+        '{"op":"upsert_project",',
+        '"projectKey":"app"}\n',
+      ]);
+      expect(res.text, '{"op":"set_theme","primary":"#0f766e"}\n{"op":"upsert_project","projectKey":"app"}\n');
+      expect(res.legs, 2);
+      expect(res.finishReason, 'STOP');
+      expect(res.firstDeltaMs, greaterThanOrEqualTo(0));
+      expect(res.usage.inputTokens, 160);
+      expect(res.usage.outputTokens, 50);
+      expect(res.usage.thoughtsTokens, 20);
+
+      // Verify Gemini 4 compliance: no temperature/topP/topK/thinkingBudget, explicit thinkingLevel: LOW, text/plain
+      final genCfg = capturedBodies.first['generationConfig'] as Map<String, dynamic>;
+      expect(genCfg['responseMimeType'], 'text/plain');
+      expect(genCfg['thinkingConfig'], {'thinkingLevel': 'LOW'});
+      expect(genCfg.containsKey('temperature'), isFalse);
+      expect(genCfg.containsKey('topP'), isFalse);
+      expect(genCfg.containsKey('topK'), isFalse);
+      expect(genCfg.containsKey('responseJsonSchema'), isFalse);
+      expect(capturedBodies[1]['continuationToken'], 'tok-leg-2');
+    });
+  });
 }
 
 class _ConstResolver implements StageConfigResolver {
