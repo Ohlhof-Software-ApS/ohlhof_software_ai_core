@@ -1,8 +1,16 @@
 # ohlhof_software_ai_core
 
-Shared, provider-agnostic AI core of Ohlhof Software. Pure Dart (only dependency: `http`), no Flutter, no database. Consumed by the draft API (production) and by Gantry (build engine); the Shaper is the reference it was ported from.
+**Shared, provider-agnostic structured AI core (pure Dart, single runtime dependency `http`, 123 passing unit tests).**
 
-This README is written for AI readers first: it says what exists, which rules are binding and how consumers depend on it.
+Zero Flutter, zero UI, zero database dependencies (enforced by `test/no_flutter_no_postgres_test.dart`). Used in production by Ohlhof Software's live backend API and by **Gantry** (our Gen-2 contract-driven AI build engine); originally extracted and hardened from **`ai_project_shaper`** (Gen 1).
+
+Key production primitives included:
+- **4 structured LLM providers** (`ClaudeProvider`, `GeminiProvider` with incremental SSE `streamText` + thought-filtering + `CONTINUATION` loop, `OpenAiResponsesProvider`, and `OpenAiCompatibleProvider` for EU-hosted open-weight APIs such as Lyceum: DeepSeek, Kimi, Qwen, GLM)
+- **4-dialect JSON Schema compiler** (`gemini`, `claude`, `openaiStrict`, `compat`)
+- **O(n) KMP `StreamWatchdog`** detecting degenerate token-repetition spirals on both content and reasoning streams
+- **Workspace safety**: fail-closed `ScopedPathGuard` (blocks path traversal, symlinks, out-of-scope writes, protected manifests) and `ShellRunner` (does **not** inherit parent env/secrets by default + recursive `killProcessTree`)
+
+This README doubles as the binding contract for both human engineers and coding agents working against `ai_core`.
 
 ## What it does
 
