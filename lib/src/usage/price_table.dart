@@ -73,18 +73,26 @@ class PriceTable {
 
   /// The built-in text, decision, and image prices.
   static PriceTable defaults() => PriceTable(const {
-    // Gemini 4
+    // Gemini 4 (Helium replaces Hydrogen as default fast executor; Neon/Carbon/Argon for deep reasoning)
+    'gemini-4-helium': TokenPrice(1.50, 7.50, cachedInPerMTok: 0.075),
+    'gemini-helium': TokenPrice(1.50, 7.50, cachedInPerMTok: 0.075),
     'gemini-4-hydrogen': TokenPrice(1.50, 7.50, cachedInPerMTok: 0.075),
     'gemini-4-neon': TokenPrice(3.00, 15.00, cachedInPerMTok: 0.15),
     'gemini-4-carbon': TokenPrice(4.00, 20.00, cachedInPerMTok: 0.20),
+    'gemini-4-argon': TokenPrice(4.00, 20.00, cachedInPerMTok: 0.20),
     // Gemini Decisions
     'gemini-decision-2': TokenPrice(0.10, 0.00),
     'gemini-decision-1': TokenPrice(0.10, 0.00),
-    // Gemini Image (Nano Banana 3)
+    // Gemini Image (Nano Banana 3 & 2.1)
     'gemini-nano-banana-3': TokenPrice(
       0.0,
       0.0,
       imagePerSize: {'1K': 0.0336, '2K': 0.0504, '4K': 0.113, '8K': 0.34},
+    ),
+    'gemini-nano-banana-2.1': TokenPrice(
+      0.0,
+      0.0,
+      imagePerSize: {'1K': 0.025, '2K': 0.04, '4K': 0.09},
     ),
     // Legacy Gemini 3 (kept for historical call logs)
     'gemini-3.8-flash': TokenPrice(0.75, 3.75),
